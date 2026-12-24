@@ -9,8 +9,10 @@ Named for where blood is made.
 | `easel` | Draws a solid to a picture, with any face seen from behind in red, and holds the stories: a named solid, and whether it is meant to be sound |
 | `stories` | The storybook: a window on a list of stories, or pictures of them without one |
 | `solid-stories` | The storybook of every shape in `solids`: a program, not for other projects to fetch |
+| `cards` | Trading cards to hold up to the light: a card's shape and curl, how it moves on springs and leans after a pointer, whether the pointer is on it, the lamps, and a Metal shader for four kinds of foil |
+| `prints` | Printing those cards: a TrueType reader, paper that knows where its foil is, a figure cut off a flat ground, and a card's face and back laid out from a picture and some words |
 
-`easel` and `solids` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `cards` and `prints` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.21.
 
 ```sh
@@ -36,15 +38,35 @@ For a book of your own pieces, write a package whose `main` calls
 your workspace with `stories/build.sh <your.main> <where to>`. Its `package.blood` needs what
 `solid-stories/package.blood` has.
 
+A story can have a `dial`, from 0 to 1, for something about it worth watching change: the window
+then has a slider and a Play button under it. Call `stories.told_dialled` instead, with a function
+that makes the named story again with its dial at so much; for a picture, the dial goes after the
+file. A story's `tints` say what its paints look like, for any that ought to look like something.
+
+## Cards
+
+`prints` makes the pictures, once for each card, and `cards` says where the card is and how it shines,
+for every frame. Your project has the window, the textures and the Metal calls.
+
+- **Print.** `prints.squared` makes a picture square, `prints.faced` gives a face and the figure that
+  stands in front of it, and `prints.backed` the back. A picture whose ground is not one flat colour is
+  printed whole, with less foil. Read the fonts yourself and hand them to `prints.Font.read`.
+- **Move.** Keep a `cards.Mover` for each card, set its `to`, and `step` it. `Stance.leaning` tilts a card
+  after the pointer and `Card.under` says whether the pointer is on it.
+- **Draw.** Send Metal `Card.mesh` for each card, put `Room.numbers` first in the scene's buffer, and put
+  `cards.METAL` in front of your own shaders, as it has the `#include` lines. Then call `card_shaded` in
+  your fragment shader. What it needs of the textures is said above `METAL` in `cards/metal.blood`.
+
 ## Using a package
 
-In the project's `package.blood`, with the tag you want:
+In the project's `package.blood`, with the full SHA of the commit you want. There are no version
+tags:
 
 ```blood
 Dep {
     name: "solids"
     caps: []
-    source: .Git { url: "https://github.com/defrag-au/marrow", tag: "v0.1.0", path: "solids" }
+    source: .Git { url: "https://github.com/defrag-au/marrow", rev: "f3e7fa1de3a9d1fb97717f0d80257af1858b0932", path: "solids" }
 }
 ```
 
@@ -61,7 +83,7 @@ Workspace { members: ["marrow/solids", "your-project/app"] }
 ```
 
 While you work, take `source` out of the `Dep`, so it is found by name, and run `blood` from that
-folder. Put `source` back, with the new tag, before committing.
+folder. Put `source` back, with the new SHA, before committing.
 
 A Blood built with local links (a patch of ours, not in any release) needs none of that. In the
 project, leave `package.blood` as it is and link the folder in; delete the link to go back:

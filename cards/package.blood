@@ -1,0 +1,8 @@
+/// Trading cards to hold up to the light: how one is shaped, curls, moves and leans after a pointer, and
+/// the shader for its foil. It draws nothing itself and asks for nothing from its host.
+Package {
+    name: "cards"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "solids", caps: [] }]
+}

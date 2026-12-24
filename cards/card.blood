@@ -1,0 +1,106 @@
+namespace cards
+
+// The card itself: its size, its triangles, and whether a pointer is on it.
+
+/// In centimetres. `round` is the radius of its corners.
+@derive(Copy)
+pub struct Card { pub wide: f64, pub tall: f64, pub thick: f64, pub round: f64 }
+
+/// The size trading cards are.
+pub const CARD: Card = Card { wide: 6.3, tall: 8.8, thick: 0.034, round: 0.32 }
+
+/// Where a card is looked at from: straight on, `off` away from the upright plane through nought, seeing
+/// `half` of that plane up and down from the middle.
+@derive(Copy)
+pub struct Lens { pub off: f64, pub half: f64 }
+
+/// How much bigger something `z` in front of the plane looks than on it.
+fn Lens.nears(l: Lens, z: f64) -> f64 { l.off / std.num.max(l.off - z, 0.1) }
+
+/// Where a point is seen, measured on the plane.
+pub fn Lens.seen(l: Lens, p: solids.V3) -> (f64, f64) { (p.x * l.nears(p.z), p.y * l.nears(p.z)) }
+
+/// Whether the pointer, at a place on the plane, is on the card. It goes by the card's size and roll and
+/// takes it to face us, so one that is well turned away is a little easier to hit than it looks.
+pub fn Card.under(c: Card, s: Stance, lens: Lens, x: f64, y: f64) -> bool {
+    let (cx, cy) = lens.seen(s.at)
+    let k: f64 = lens.nears(s.at.z) * s.size
+    let (sin, cos) = std.f64.sin_cos(-s.roll)
+    let (dx, dy) = (x - cx, y - cy)
+    std.f64.abs(dx * cos - dy * sin) < c.wide * 0.5 * k && std.f64.abs(dx * sin + dy * cos) < c.tall * 0.5 * k
+}
+
+/// The stance leaning after the pointer, so that its foil plays: `by` is how much, 1 for a card held up
+/// close and much less for one lying among others.
+pub fn Stance.leaning(s: Stance, lens: Lens, x: f64, y: f64, by: f64) -> Stance {
+    let (cx, cy) = lens.seen(s.at)
+    Stance { yaw: s.yaw + std.num.clamp((x - cx) * 0.055, -0.55, 0.55) * by, pitch: s.pitch - std.num.clamp((y - cy) * 0.050, -0.45, 0.45) * by, ..s }
+}
+
+/// Which part of a card a point is on.
+@derive(Copy, Eq)
+pub enum Part { Face, Back, Edge }
+
+/// The number `METAL` knows it by.
+pub fn Part.number(p: Part) -> u64 { match p { .Face => 0, .Back => 1, .Edge => 2 } }
+
+/// A corner of a triangle: where, the way out, and how far across and down its print. The face and the
+/// back go a little past the card, and past 0 and 1, for the shader to cut out smoothly.
+pub struct Point { pub at: solids.V3, pub out: solids.V3, pub u: f64, pub v: f64, pub part: Part }
+
+/// Three `corners` to a triangle, counted from the first of its own `points`. Draw both sides of them.
+pub struct Mesh { pub points: Vec<Point>, pub corners: Vec<u32> }
+
+/// How finely it is cut across, for a curl, and round each corner.
+const ACROSS: u64 = 12
+const ROUND: u64 = 9
+/// How far the sheets go past the card on every side, as a share of it.
+const SPARE: f64 = 0.01
+
+/// Where a point of a flat card goes when it is curled: `x` across, `y` up and `z` off it.
+fn curled(x: f64, y: f64, z: f64, bend: f64) -> solids.V3 {
+    if std.f64.abs(bend) < 1e-5 { return solids.v3(x, y, z) }
+    let (sin, cos) = std.f64.sin_cos(x * bend)
+    solids.v3(sin / bend - sin * z, y, (1.0 - cos) / bend + cos * z)
+}
+
+pub fn Card.mesh(c: Card, s: Stance) -> Mesh {
+    let m: Mesh = Mesh { points: [], corners: [] }
+    let frame: Frame = s.frame()
+    let half: f64 = c.thick * 0.5
+    for side in [1.0f64, -1.0] {
+        let first: u64 = m.points.len()
+        for j in 0..2u64 { for i in 0..=ACROSS {
+            let (u, v) = (i.to_f64() / ACROSS.to_f64() * (1.0 + SPARE * 2.0) - SPARE, j.to_f64() * (1.0 + SPARE * 2.0) - SPARE)
+            let x: f64 = (u - 0.5) * c.wide
+            let (sin, cos) = std.f64.sin_cos(x * s.bend)
+            m.points.push(Point {
+                at: frame.place(curled(x, (v - 0.5) * c.tall, half * side, s.bend)), out: frame.way(solids.v3(-sin * side, 0.0, cos * side))
+                u: if side > 0.0 { u } else { 1.0 - u }, v: 1.0 - v, part: if side > 0.0 { .Face } else { .Back }
+            })
+        } }
+        for i in 0..ACROSS {
+            let a: u64 = first + i
+            let up: u64 = a + ACROSS + 1
+            for k in [a, a + 1, up, a + 1, up + 1, up] { m.corners.push(k.to_u32()) }
+        }
+    }
+    // Its edge, all the way round.
+    let first: u64 = m.points.len()
+    let around: u64 = 0
+    for corner in 0..4u64 {
+        let (sx, sy): (f64, f64) = match corner { 0 => (1.0, 1.0), 1 => (-1.0, 1.0), 2 => (-1.0, -1.0), _ => (1.0, -1.0) }
+        for k in 0..ROUND {
+            let (sin, cos) = std.f64.sin_cos((corner.to_f64() + k.to_f64() / (ROUND - 1).to_f64()) * std.f64.PI * 0.5)
+            let x: f64 = sx * (c.wide * 0.5 - c.round) + cos * c.round
+            let y: f64 = sy * (c.tall * 0.5 - c.round) + sin * c.round
+            for side in [1.0f64, -1.0] { m.points.push(Point { at: frame.place(curled(x, y, half * side, s.bend)), out: frame.way(solids.v3(cos, sin, 0.0)), u: 0.5, v: 0.5, part: .Edge }) }
+            around += 1
+        }
+    }
+    for k in 0..around {
+        let (a, b) = (first + k * 2, first + (k + 1) % around * 2)
+        for p in [a, a + 1, b, b, a + 1, b + 1] { m.corners.push(p.to_u32()) }
+    }
+    m
+}

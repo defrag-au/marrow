@@ -1,0 +1,143 @@
+namespace prints
+
+fn put(mut out: Vec<u8>, numbers: Vec<u64>) { for n in numbers { out.push((n / 256 % 256).to_u8()); out.push((n % 256).to_u8()) } }
+
+/// A font with one letter, H, that is a box 500 wide and 700 high in a square of 1000, and takes up 600.
+fn font() -> Vec<u8> {
+    // Each table, two bytes to a number, in the order the fields come in a TrueType file.
+    let head: Vec<u64> = [1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 0, 0, 0, 0, 0]
+    // `head` has the box's low corner at 36 and its high one at 40, and how `loca` counts at 50: in pairs.
+    let hhea: Vec<u64> = [1, 0, 1000, 0, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    // One table of letters: from H to H, one on from nought, and the end that every such table has.
+    let cmap: Vec<u64> = [0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 72, 0xffff, 0, 72, 0xffff, 65536 - 71, 1, 0, 0]
+    // The box for a letter it has not got is empty; H is four corners, all on the line, each a move of two bytes.
+    let glyf: Vec<u64> = [1, 0, 0, 500, 700, 3, 0, 0x0101, 0x0101, 0, 500, 0, 65536 - 500, 0, 0, 700, 0]
+    let loca: Vec<u64> = [0, 0, 17]
+    let hmtx: Vec<u64> = [600, 0, 600, 0]
+    let out: Vec<u8> = []
+    put(mut out, [1, 0, 6, 0, 0, 0])
+    let at: u64 = 12 + 6 * 16
+    let body: Vec<u8> = []
+    for (name, numbers) in [("cmap", cmap), ("glyf", glyf), ("head", head), ("hhea", hhea), ("hmtx", hmtx), ("loca", loca)] {
+        for k in 0..4u64 { out.push(name.byte(k)) }
+        put(mut out, [0, 0, 0, at + body.len(), 0, numbers.len() * 2])
+        put(mut body, numbers.clone())
+    }
+    out.append_copy(body)
+    out
+}
+
+fn hand() -> Option<Hand> { if Font.read(font()) is .Some(f) { .Some(Hand.of(move f)) } else { .None } }
+
+/// How much of the paper has been printed on in pale ink, in whole dots.
+fn inked(p: Paper) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0..p.wide * p.high { sum += p.dots[k * 4].to_f64() / 255.0 }
+    sum
+}
+
+test "a letter is read out of a font with its size and how far it moves the pen" {
+    let read: Option<Font> = Font.read(font())
+    assert read is .Some(_)
+    let .Some(f) = read else { return }
+    let (edges, pen) = f.line("HH")
+    assert edges.len() == 8
+    assert std.f32.abs(pen - 1.2) < 1e-5
+    let (right, top): (f32, f32) = (0.0, 0.0)
+    for e in edges { right = std.num.max(right, e.to.0); top = std.num.max(top, e.to.1) }
+    assert std.f32.abs(right - 1.1) < 1e-5 && std.f32.abs(top - 0.7) < 1e-5
+}
+
+test "what is not a font is refused, and so is one that is cut short" {
+    assert Font.read([]) is .None
+    assert Font.read([7 for _ in 0..400u64]) is .None
+    let half: Vec<u8> = font()
+    half.truncate(half.len() - 20)
+    assert Font.read(move half) is .None
+}
+
+test "a line is set as high as it is asked to be, and smaller if it would be too wide" {
+    let .Some(h) = hand() else { assert false; return }
+    let p: Paper = Paper.new(400, 200)
+    let s: Setting = Setting { cap: 70.0, most: 400.0, ink: [255.0, 255.0, 255.0] }
+    assert p.write(h, "HH", 20.0, 150.0, s) == 70.0
+    // Two boxes, 50 by 70.
+    assert std.f64.abs(inked(p) - 7000.0) < 60.0
+    let q: Paper = Paper.new(400, 200)
+    assert std.f32.abs(q.write(h, "HH", 20.0, 150.0, Setting { most: 60.0, ..s }) - 35.0) < 1e-3
+    assert std.f64.abs(inked(q) - 1750.0) < 40.0
+}
+
+test "printing off the edge of the paper is left out and does no harm" {
+    let .Some(h) = hand() else { assert false; return }
+    let p: Paper = Paper.new(40, 40)
+    p.fill(Box { x: -90.0, y: -90.0, wide: 50.0, high: 50.0 }, 0.0, PALE, PALE, 0.0, 1.0)
+    p.fill(Box { x: 90.0, y: 90.0, wide: 50.0, high: 50.0 }, 0.0, PALE, PALE, 0.0, 1.0)
+    assert inked(p) == 0.0
+    let _ = p.write(h, "HHHHHHHH", -60.0, 60.0, Setting { cap: 50.0, most: 900.0, ink: PALE })
+    assert p.dots.len() == 40 * 40 * 4
+}
+
+/// What a figure stands on.
+@derive(Copy, Eq)
+enum Ground { Lime, Black, Changing }
+
+/// A square with a hole in it, standing on the foot of a picture 80 across: dark, or on black a blue one.
+fn stood_on(ground: Ground) -> Cutout {
+    let dots: Vec<u8> = []
+    for y in 0..80u64 { for x in 0..80u64 {
+        let body: bool = x >= 20 && x < 60 && y >= 20 && !(x >= 30 && x < 50 && y >= 40 && y < 60)
+        let c: [u8; 3] = if body { if ground == .Black { [60, 120, 230] } else { [30, 20, 40] } } else {
+            match ground { .Lime => [200, 240, 60], .Black => [20, 20, 22], .Changing => [(x * 3).to_u8(), (y * 3).to_u8(), 90] }
+        }
+        for n in c { dots.push(n) }
+        dots.push(255)
+    } }
+    Cutout { side: 80, dots: move dots }
+}
+
+/// How much a cut-out covers at a place.
+fn Cutout.covers(c: Cutout, x: u64, y: u64) -> u8 { c.dots[(y * c.side + x) * 4 + 3] }
+
+test "a figure on one colour is cut out, with what shows through it" {
+    let taken: Option<Cut> = cut(stood_on(.Lime))
+    assert taken is .Some(_)
+    let .Some(c) = taken else { return }
+    assert c.ground[0] == 200.0 && c.ground[1] == 240.0 && c.ground[2] == 60.0
+    assert c.figure.covers(5, 5) == 0
+    assert c.figure.covers(40, 50) == 0
+    assert c.figure.covers(40, 70) == 255
+}
+
+test "on a dark ground, what is dark inside the figure is left to it" {
+    let taken: Option<Cut> = cut(stood_on(.Black))
+    assert taken is .Some(_)
+    let .Some(c) = taken else { return }
+    assert c.figure.covers(5, 5) == 0
+    assert c.figure.covers(40, 50) == 255
+}
+
+test "a picture that is not on one colour is left whole" { assert cut(stood_on(.Changing)) is .None }
+
+test "a picture is squared by taking its middle" {
+    let dots: Vec<u8> = []
+    for _ in 0..4u64 { for x in 0..8u64 { for _ in 0..4u64 { dots.push(x.to_u8()) } } }
+    let c: Cutout = squared(8, 4, dots)
+    assert c.side == 4 && c.dots.len() == 64
+    assert c.dots[0] == 2 && c.dots[15] == 5
+}
+
+test "a face has its foil behind the figure and none where the words are" {
+    let (a, b) = (hand(), hand())
+    let .Some(loud) = a else { assert false; return }
+    let .Some(plain) = b else { assert false; return }
+    let hands: Hands = Hands { loud: move loud, plain: move plain }
+    let p: Printed = faced(stood_on(.Lime), Words { name: "HH", tag: "H", facts: [("H", "H")] }, Finish { own: [70.0, 150.0, 255.0], foil: 0.8, metal: true }, hands)
+    let at: u64 = 100 * FACE.0 + 512
+    assert p.face.dots[at * 4 + 3] == 204
+    assert p.face.dots[(1300 * FACE.0 + 512) * 4 + 3] == 0
+    // The rim is metal; the figure covers its middle and nothing above its head.
+    assert p.face.dots[(700 * FACE.0 + 10) * 4 + 3] == 255
+    assert p.figure.dots[(950 * FACE.0 + 512) * 4 + 3] == 255
+    assert p.figure.dots[at * 4 + 3] == 0
+}

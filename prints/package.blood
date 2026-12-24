@@ -1,0 +1,8 @@
+/// Printing cards: paper that knows where its foil is, letters from a font file, a figure cut off its
+/// ground, and a card's face and back laid out from a picture and some words. It asks for nothing from its
+/// host; the font and the picture are handed to it.
+Package {
+    name: "prints"
+    version: "0.1.0"
+    caps: []
+}

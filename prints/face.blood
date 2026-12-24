@@ -1,0 +1,136 @@
+namespace prints
+
+// A card's face and its back, laid out from a picture and some words. A face comes in two: the card, and
+// the figure that stands in front of it. `cards` puts them back together, the figure sliding over its
+// ground as the card is tilted.
+
+/// A face and a back are this many dots.
+pub const FACE: (u64, u64) = (1024, 1430)
+
+/// Where things go on a card, in dots. The figure moves behind the rim and the plate.
+@derive(Copy)
+pub struct Layout {
+    pub rim: f32
+    /// Where the figure starts, and where the plate with the words does.
+    pub head: f32
+    pub plate: f32
+}
+
+pub const LAYOUT: Layout = Layout { rim: 30.0, head: 34.0, plate: 1030.0 }
+
+/// The inks everything else is printed in.
+pub const INK: [f32; 3] = [18.0, 19.0, 24.0]
+pub const PALE: [f32; 3] = [245.0, 245.0, 240.0]
+pub const QUIET: [f32; 3] = [150.0, 153.0, 166.0]
+
+/// What a face says.
+pub struct Words {
+    pub name: str
+    /// A word on a tab at the plate's corner. None if it is empty.
+    pub tag: str = ""
+    /// What each thing said of it is, and what it says. There is room for `FACTS`.
+    pub facts: Vec<(str, str)> = []
+    /// Along the foot, at the left and at the right.
+    pub foot: str = ""
+    pub label: str = ""
+}
+
+/// How many facts a face has room for. Any more are left out.
+pub const FACTS: u64 = 6
+
+/// How good a card looks.
+@derive(Copy)
+pub struct Finish {
+    /// The shade of its rim, its tab and the word at its foot.
+    pub own: [f32; 3]
+    /// How much foil there is behind the figure, 0 to 1.
+    pub foil: f32
+    /// Whether its rim is metal, or plain pale card.
+    pub metal: bool
+}
+
+/// ASCII letters as capitals; any other is left as it is.
+fn upper(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 97 && b <= 122 { b - 32 } else { b })
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+/// A card's face as printed, and the figure that stands in front of it. The figure's last byte is how much
+/// it covers and not how much foil it has; for a picture that could not be cut out it covers nothing.
+pub struct Printed { pub face: Paper, pub figure: Paper }
+
+pub fn faced(art: Cutout, words: Words, finish: Finish, hands: Hands) -> Printed {
+    let (wide, high) = FACE
+    let (w, h) = (wide.to_f32(), high.to_f32())
+    let l: Layout = LAYOUT
+    let own: [f32; 3] = finish.own
+    let face: Paper = Paper.new(wide, high)
+    let figure: Paper = Paper.new(wide, high)
+    let taken: Option<Cut> = cut(art)
+    let window: Box = Box { x: 0.0, y: l.head, wide: w, high: w }
+    if taken is .Some(c) {
+        // The ground runs on over the whole card, lighter behind the head.
+        face.fill(Box { x: 0.0, y: 0.0, wide: w, high: h }, 0.0, mixed(c.ground, [255.0, 255.0, 255.0], 0.16), mixed(c.ground, INK, 0.30), finish.foil, 1.0)
+        stood(mut figure, c.figure, window)
+    } else {
+        face.fill(Box { x: 0.0, y: 0.0, wide: w, high: h }, 0.0, INK, INK, 0.0, 1.0)
+        // Foil lies over all of this one, the figure too, so there is only a little: the picture comes first.
+        face.paste(art, window, finish.foil * 0.17, .None)
+    }
+    let metal: f32 = if finish.metal { 1.0 } else { 0.0 }
+    face.frame(l.rim, if finish.metal { mixed(own, [255.0, 255.0, 255.0], 0.12) } else { [232.0, 232.0, 226.0] }, metal)
+    // The plate.
+    face.fill(Box { x: l.rim, y: l.plate, wide: w - l.rim * 2.0, high: h - l.plate - l.rim }, 0.0, [30.0, 31.0, 39.0], INK, 0.0, 1.0)
+    face.fill(Box { x: l.rim, y: l.plate, wide: w - l.rim * 2.0, high: 7.0 }, 0.0, own, own, metal, 1.0)
+    let (left, right) = (l.rim + 34.0, w - l.rim - 34.0)
+    if !words.tag.is_empty() {
+        let word: str = upper(words.tag)
+        let tag: f32 = std.num.min(hands.loud.long(word, 27.0), 400.0) + 44.0
+        // It hangs from the plate's edge, all of it below, so that the figure never slides over it.
+        face.fill(Box { x: right - tag, y: l.plate, wide: tag, high: 44.0 }, 0.0, own, own, metal * 0.85, 1.0)
+        let _ = face.write(hands.loud, word, right - tag * 0.5, l.plate + 34.0, Setting { cap: 25.0, most: 400.0, side: .Middle, ink: INK })
+    }
+    let _ = face.write(hands.loud, upper(words.name), left, l.plate + 112.0, Setting { cap: 62.0, most: right - left, ink: PALE })
+    // What is said of it, two to a row.
+    let half: f32 = (right - left) * 0.5
+    for i in 0..std.num.min(words.facts.len(), FACTS) {
+        let (x, y) = (left + (i % 2).to_f32() * half, l.plate + 151.0 + (i / 2).to_f32() * 62.0)
+        let _ = face.write(hands.plain, upper(words.facts[i].0), x, y, Setting { cap: 12.0, most: half - 24.0, ink: QUIET })
+        let _ = face.write(hands.plain, words.facts[i].1, x, y + 32.0, Setting { cap: 20.0, most: half - 24.0, ink: PALE })
+    }
+    let foot: f32 = h - l.rim - 18.0
+    let _ = face.write(hands.plain, upper(words.foot), left, foot, Setting { cap: 13.0, most: half, ink: own })
+    let _ = face.write(hands.plain, upper(words.label), right, foot, Setting { cap: 13.0, most: half - 20.0, side: .End, ink: QUIET })
+    Printed { face: move face, figure: move figure }
+}
+
+/// The figure on paper of its own.
+fn stood(mut on: Paper, c: Cutout, b: Box) {
+    let k: f32 = c.side.to_f32() / b.wide
+    for y in b.y.to_u64()..std.num.min((b.y + b.high).to_u64(), on.high) { for x in 0..on.wide {
+        let s: [f32; 4] = c.at((x.to_f32() + 0.5 - b.x) * k, (y.to_f32() + 0.5 - b.y) * k)
+        if s[3] < 0.004 { continue }
+        let at: u64 = (y * on.wide + x) * 4
+        for i in 0..3u64 { on.dots[at + i] = std.num.clamp(s[i] / s[3], 0.0, 255.0).to_u8() }
+        on.dots[at + 3] = std.num.clamp(s[3] * 255.0, 0.0, 255.0).to_u8()
+    } }
+}
+
+/// A back for a whole set of cards: the set's name, in one shade, with a figure on it if there is one.
+pub fn backed(label: str, own: [f32; 3], figure: Option<Cutout>, hands: Hands) -> Paper {
+    let (wide, high) = FACE
+    let (w, h) = (wide.to_f32(), high.to_f32())
+    let p: Paper = Paper.new(wide, high)
+    p.fill(Box { x: 0.0, y: 0.0, wide: w, high: h }, 0.0, mixed(own, INK, 0.45), mixed(own, INK, 0.78), 0.0, 1.0)
+    p.rays(w * 0.5, h * 0.5, 30.0, own, 0.22, 0.35)
+    if figure is .Some(c) { p.paste(c, Box { x: 62.0, y: 330.0, wide: 900.0, high: 900.0 }, 0.25, .Some(mixed(own, [255.0, 255.0, 255.0], 0.25))) }
+    p.fill(Box { x: 0.0, y: 1130.0, wide: w, high: 300.0 }, 0.0, INK, INK, 0.0, 1.0)
+    p.fill(Box { x: 0.0, y: 1130.0, wide: w, high: 8.0 }, 0.0, own, own, 1.0, 1.0)
+    let _ = p.write(hands.loud, upper(label), w * 0.5, 1310.0, Setting { cap: 116.0, most: w - 190.0, side: .Middle, ink: PALE, foil: 0.8 })
+    p.frame(LAYOUT.rim + 8.0, mixed(own, [255.0, 255.0, 255.0], 0.1), 0.6)
+    p
+}

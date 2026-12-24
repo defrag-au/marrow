@@ -16,6 +16,16 @@ pub struct Story {
     pub name: str
     pub shows: Shows
     pub solid: solids.Solid
+    /// Something about it that can be turned up and down while it is looked at.
+    pub dial: Option<Dial> = .None
+    /// What its paints look like, for any that ought to look like something.
+    pub tints: Vec<Tint> = []
+}
+
+/// A dial from 0 to 1: what it is called, and where it starts, which is what `solid` was made at.
+pub struct Dial {
+    pub label: str
+    pub at: f64 = 0.0
 }
 
 /// A story of a sound solid, `build` putting it together.

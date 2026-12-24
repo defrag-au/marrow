@@ -32,6 +32,15 @@ test "what is nearer hides what is behind it" {
     assert drawn(s, Look { around: 180.0, up: 0.0 }, 90, 90).pixel(45, 45) != hidden
 }
 
+test "a paint with a tint is drawn in it, and one without is not" {
+    let red: Vec<Tint> = [Tint { paint: "a", colour: [200.0, 0.0, 0.0] }]
+    let look: Look = Look { around: 0.0, up: 0.0 }
+    let p: [u8; 3] = drawn_in(red, cube(), look, 90, 90).pixel(45, 45)
+    assert p[0] > 0 && p[1] == 0 && p[2] == 0
+    let other: Vec<Tint> = [Tint { paint: "b", colour: [200.0, 0.0, 0.0] }]
+    assert drawn_in(other, cube(), look, 90, 90).pixel(45, 45) == drawn(cube(), look, 90, 90).pixel(45, 45)
+}
+
 test "a sound solid never shows its inside, and one with a hole does" {
     let holed: solids.Solid = cube()
     // The two faces of its top.

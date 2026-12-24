@@ -20,8 +20,15 @@ pub struct Picture {
     pub pixels: Vec<u8>
 }
 
-/// A solid's paints are names, and mean something only to whoever uses it: here each is the next of
-/// these, in the order it was first used.
+/// What a paint looks like, for whoever has a paint that ought to look like something: red, green and
+/// blue, of 255.
+pub struct Tint {
+    pub paint: str
+    pub colour: [f64; 3]
+}
+
+/// A solid's paints are names, and mean something only to whoever uses it: here each that has no
+/// `Tint` is the next of these, in the order it was first used.
 const PAINTS: [[f64; 3]; 6] = [
     [196.0, 170.0, 120.0], [120.0, 150.0, 170.0], [150.0, 165.0, 120.0],
     [180.0, 125.0, 105.0], [150.0, 135.0, 165.0], [170.0, 170.0, 165.0],
@@ -47,6 +54,17 @@ struct Hit {
 fn Hit.missed(h: Hit) -> bool { h.near == -std.f64.INFINITY }
 
 pub fn drawn(s: solids.Solid, l: Look, wide: u64, high: u64) -> Picture requires s.at.len() > 0 && wide > 0 && high > 0 {
+    drawn_in([], s, l, wide, high)
+}
+
+/// `drawn`, in `tints` for the paints that have one.
+pub fn drawn_in(tints: Vec<Tint>, s: solids.Solid, l: Look, wide: u64, high: u64) -> Picture requires s.at.len() > 0 && wide > 0 && high > 0 {
+    let bases: Vec<[f64; 3]> = []
+    for i in 0..s.paints.len() {
+        let base: [f64; 3] = PAINTS[i % 6]
+        for k in 0..tints.len() { if tints[k].paint == s.paints[i] { base = tints[k].colour } }
+        bases.push(base)
+    }
     let (sin_a, cos_a) = std.f64.sin_cos(l.around * std.f64.PI / 180.0)
     let (sin_u, cos_u) = std.f64.sin_cos(l.up * std.f64.PI / 180.0)
     let to_eye: solids.V3 = solids.v3(cos_u * cos_a, cos_u * sin_a, sin_u)
@@ -71,7 +89,7 @@ pub fn drawn(s: solids.Solid, l: Look, wide: u64, high: u64) -> Picture requires
         let way: solids.V3 = solids.unit(solids.cross(solids.sub(s.at[j], s.at[i]), solids.sub(s.at[k], s.at[i])))
         let front: bool = solids.dot(way, to_eye) >= 0.0
         let lit: f64 = 0.45 + 0.55 * std.num.max(0.0, solids.dot(way, light))
-        let base: [f64; 3] = PAINTS[s.slots[f].to_u64() % 6]
+        let base: [f64; 3] = bases[s.slots[f].to_u64()]
         let tint: [f64; 3] = if front { [base[0] * lit, base[1] * lit, base[2] * lit] } else { BEHIND }
         // An inside is held back a hair: along the outline it is as near as the face it backs on to.
         fill(mut hits, wide, high, [seen[i], seen[j], seen[k]], if front { 0.0 } else { round * 1e-4 }, way, tint)

@@ -1,0 +1,103 @@
+namespace cards
+
+// Where a stiff thing is and how it is turned, and how it gets to where it is wanted: on springs, so that
+// nothing starts or stops dead and a hand can take over halfway. Centimetres, radians and seconds; x is
+// to the right, y up and z toward whoever is looking.
+
+/// `yaw` turns it round its upright, `pitch` tips its top back and `roll` turns it in the picture. `bend`
+/// is how sharply a card is curled, one over centimetres.
+@derive(Copy)
+pub struct Stance {
+    pub at: solids.V3
+    pub pitch: f64
+    pub yaw: f64
+    pub roll: f64
+    pub size: f64
+    pub bend: f64
+}
+
+pub fn Stance.still(at: solids.V3) -> Stance { Stance { at, pitch: 0.0, yaw: 0.0, roll: 0.0, size: 1.0, bend: 0.0 } }
+
+/// A stance made ready to put many points in place.
+@derive(Copy)
+pub struct Frame {
+    pub at: solids.V3
+    pub x: solids.V3
+    pub y: solids.V3
+    pub z: solids.V3
+    pub size: f64
+}
+
+pub fn Stance.frame(s: Stance) -> Frame {
+    let (sy, cy) = std.f64.sin_cos(s.yaw)
+    let (sp, cp) = std.f64.sin_cos(s.pitch)
+    let (sr, cr) = std.f64.sin_cos(s.roll)
+    // Round its upright first, then tipped, then rolled.
+    let turned = [solids.v3(cy, 0.0, -sy), solids.v3(0.0, 1.0, 0.0), solids.v3(sy, 0.0, cy)]
+    for i in 0..3u64 {
+        let a: solids.V3 = turned[i]
+        let b: solids.V3 = solids.v3(a.x, a.y * cp - a.z * sp, a.y * sp + a.z * cp)
+        turned[i] = solids.v3(b.x * cr - b.y * sr, b.x * sr + b.y * cr, b.z)
+    }
+    Frame { at: s.at, x: turned[0], y: turned[1], z: turned[2], size: s.size }
+}
+
+/// The same way round, without the move.
+pub fn Frame.way(f: Frame, p: solids.V3) -> solids.V3 {
+    solids.add(solids.add(solids.mul(f.x, p.x), solids.mul(f.y, p.y)), solids.mul(f.z, p.z))
+}
+
+pub fn Frame.place(f: Frame, p: solids.V3) -> solids.V3 { solids.add(f.at, solids.mul(f.way(p), f.size)) }
+
+/// The place in it that `place` would put at `p`.
+pub fn Frame.back(f: Frame, p: solids.V3) -> solids.V3 requires f.size != 0.0 {
+    let d: solids.V3 = solids.mul(solids.sub(p, f.at), 1.0 / f.size)
+    solids.v3(solids.dot(d, f.x), solids.dot(d, f.y), solids.dot(d, f.z))
+}
+
+/// How something goes to where it is wanted: how hard it is drawn there, and how much of the swinging past
+/// is taken out of it, 1 being all.
+@derive(Copy)
+pub struct Spring { pub firm: f64, pub calm: f64 }
+
+/// Something on its way from `now` to `to`. Change `to` whenever you like and it goes there from wherever
+/// it has got to, at the speed it has.
+pub struct Mover {
+    pub now: Stance
+    pub to: Stance
+    pub spring: Spring
+    speed: [f64; 8]
+}
+
+pub fn Mover.at(s: Stance, spring: Spring) -> Mover { Mover { now: s, to: s, spring, speed: [0.0; 8] } }
+
+fn Stance.numbers(s: Stance) -> [f64; 8] { [s.at.x, s.at.y, s.at.z, s.pitch, s.yaw, s.roll, s.size, s.bend] }
+
+fn Stance.of(n: [f64; 8]) -> Stance { Stance { at: solids.v3(n[0], n[1], n[2]), pitch: n[3], yaw: n[4], roll: n[5], size: n[6], bend: n[7] } }
+
+/// Put it somewhere, at rest.
+pub fn Mover.set(mut m: Mover, s: Stance) {
+    m.now = s
+    m.to = s
+    m.speed = [0.0; 8]
+}
+
+/// How fast it is turning round its upright. A card that is flipped looks right with some of this as its
+/// `bend`, for the air it pushes.
+pub fn Mover.spin(m: Mover) -> f64 { m.speed[4] }
+
+pub fn Mover.step(mut m: Mover, dt: f64) {
+    let now: [f64; 8] = m.now.numbers()
+    let to: [f64; 8] = m.to.numbers()
+    let damp: f64 = 2.0 * std.f64.sqrt(m.spring.firm) * m.spring.calm
+    // In short steps, so that a slow picture does not throw it about.
+    let steps: u64 = std.num.max((dt * 480.0).to_u64(), 1)
+    let h: f64 = dt / steps.to_f64()
+    for i in 0..8u64 {
+        for _ in 0..steps {
+            m.speed[i] += (m.spring.firm * (to[i] - now[i]) - damp * m.speed[i]) * h
+            now[i] += m.speed[i] * h
+        }
+    }
+    m.now = Stance.of(now)
+}
