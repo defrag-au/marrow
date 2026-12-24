@@ -1,0 +1,13 @@
+/// The storybook of every shape `solids` makes. Its program is apart from `stories` because a package
+/// another project fetches may not hold one.
+Package {
+    name: "solid-stories"
+    version: "0.1.0"
+    entry: "solid.stories.main"
+    caps: [.Fs, .Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "easel", caps: [] }
+        Dep { name: "stories", caps: [.Fs, .Clock, .Stdio, .Env], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

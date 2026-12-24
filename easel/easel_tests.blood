@@ -1,0 +1,50 @@
+namespace easel
+
+priv fn cube() -> solids.Solid {
+    let s: solids.Solid = solids.Solid.empty()
+    s.block(solids.v3(5.0, 5.0, 5.0), solids.v3(7.0, 7.0, 7.0), "a")
+    s
+}
+
+/// A pixel's red, green and blue.
+priv fn Picture.pixel(p: Picture, x: u64, y: u64) -> [u8; 3] {
+    let i: u64 = (y * p.wide + x) * 4
+    [p.pixels[i], p.pixels[i + 1], p.pixels[i + 2]]
+}
+
+const PAPER_BYTES: [u8; 3] = [30, 32, 30]
+
+test "it is drawn in the middle, wherever it is, and fits" {
+    let p: Picture = drawn(cube(), Look {}, 120, 80)
+    assert p.pixels.len() == 120 * 80 * 4
+    assert p.pixel(60, 40) != PAPER_BYTES
+    for x in 0..120u64 { assert p.pixel(x, 0) == PAPER_BYTES && p.pixel(x, 79) == PAPER_BYTES }
+    for y in 0..80u64 { assert p.pixel(0, y) == PAPER_BYTES && p.pixel(119, y) == PAPER_BYTES }
+}
+
+test "what is nearer hides what is behind it" {
+    let s: solids.Solid = cube()
+    // Seen from +x: a second paint, further off and then nearer.
+    s.block(solids.v3(1.0, 5.5, 5.5), solids.v3(2.0, 6.5, 6.5), "b")
+    let from_front: Look = Look { around: 0.0, up: 0.0 }
+    let hidden: [u8; 3] = drawn(s, from_front, 90, 90).pixel(45, 45)
+    assert hidden == drawn(cube(), from_front, 90, 90).pixel(45, 45)
+    assert drawn(s, Look { around: 180.0, up: 0.0 }, 90, 90).pixel(45, 45) != hidden
+}
+
+test "a sound solid never shows its inside, and one with a hole does" {
+    let holed: solids.Solid = cube()
+    // The two faces of its top.
+    for f in 0..holed.slots.len() {
+        let on_top: bool = true
+        for k in 0..3u64 { if holed.at[holed.corners[f * 3 + k].to_u64()].z < 6.9 { on_top = false } }
+        if on_top { for k in 0..3u64 { holed.corners[f * 3 + k] = holed.corners[f * 3] } }
+    }
+    for turn in 0..12u64 {
+        for up in [-80.0f64, -20.0, 0.0, 35.0, 90.0] {
+            let look: Look = Look { around: turn.to_f64() * 30.0 + 7.0, up }
+            assert drawn(cube(), look, 90, 90).inside() == 0
+            if up > 0.0 { assert drawn(holed, look, 90, 90).inside() > 0 }
+        }
+    }
+}

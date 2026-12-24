@@ -1,0 +1,168 @@
+namespace stories
+
+// The book itself: a list down the side, the open story beside it to be turned about, and what it
+// comes to underneath.
+
+@derive(Copy)
+enum Msg { Open { story: u64 }, Next, Back, Straighten, Quit }
+
+struct Book {
+    stories: Vec<easel.Story>
+    /// What each comes to, said once: it does not change.
+    facts: Vec<str>
+    open: u64
+    look: easel.Look = easel.Look {}
+    picture: ui.ImageId = ui.ImageId.none()
+    size: ui.Size
+    /// Something has changed since the picture was drawn.
+    stale: bool = true
+}
+
+/// The window as it opens, the list's width and the height of the line of facts, in points.
+const WINDOW: ui.Size = ui.Size { w: 1100.0, h: 720.0 }
+const LIST: f32 = 250.0
+const FACTS: f32 = 44.0
+/// Degrees a point's drag turns it, and how much nearer a point's scroll brings it.
+const TURNS: f64 = 0.4
+const NEARS: f64 = 0.004
+
+/// The room the picture has.
+fn Book.stage(b: Book) -> ui.Size { ui.Size { w: std.num.max(b.size.w - LIST, 1.0), h: std.num.max(b.size.h - FACTS, 1.0) } }
+
+fn Book.turn_to(mut b: Book, story: u64) {
+    b.open = story
+    b.look = easel.Look {}
+    b.stale = true
+}
+
+impl ui.App<Msg> for Book {
+    fn draw(b: Book, mut v: ui.View<Msg>) {
+        v.key(.Escape, ui.Mods {}, .Quit)
+        v.key(.Down, ui.Mods {}, .Next)
+        v.key(.Up, ui.Mods {}, .Back)
+        v.key(.Space, ui.Mods {}, .Straighten)
+        let page = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1e201e, 1.0)) })
+        let side = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x161816, 1.0)), pad: ui.Insets.xy(12.0, 14.0) })
+        let ink = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc4ccbe, 1.0)), pad: ui.Insets.xy(14.0, 12.0) })
+        v.row("page", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
+            v.scroll("list", ui.Box { w: .Fixed { pt: LIST }, h: .Fill, gap: 4.0, style: side }) { mut v =>
+                for i in 0..b.stories.len() {
+                    let kind: ui.kit.ButtonKind = if i == b.open { .Primary } else { .Ghost }
+                    ui.kit.button(mut v, "story$i", b.stories[i].name, ui.kit.ButtonStyle { kind, fill: true }, .Dark, .Open { story: i })
+                }
+            }
+            v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.image("picture", b.stage(), b.picture)
+                v.text("facts", b.facts[b.open], ink)
+            }
+        }
+    }
+
+    fn on(mut b: Book, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let many: u64 = b.stories.len()
+        match msg {
+            .Quit => cmds.quit()
+            .Open { story } => b.turn_to(story)
+            .Next => b.turn_to((b.open + 1) % many)
+            .Back => b.turn_to((b.open + many - 1) % many)
+            .Straighten => b.turn_to(b.open)
+        }
+    }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Show a book of `stories`, which `args` say how: nothing for a window; `list`, for their names;
+/// `<name> <file.png>`, for one of them; `all <folder>`, for every one. Only the first opens a window.
+pub fn told(title: str, move stories: Vec<easel.Story>, args: Vec<str>) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
+    if stories.len() == 0 { say("there are no stories"); return 2 }
+    let said: Vec<str> = []
+    for i in 0..stories.len() {
+        if stories[i].solid.at.len() == 0 { say("${stories[i].name} has nothing in it"); return 1 }
+        said.push(stories[i].facts())
+    }
+    let book: Book = Book { stories: move stories, facts: move said, open: 0, size: WINDOW }
+    if args.len() == 0 { return book.windowed(title) }
+    if args.len() == 1 && args[0] == "list" {
+        for i in 0..book.stories.len() { say("${book.stories[i].file()}   ${book.facts[i]}") }
+        return 0
+    }
+    if args.len() != 2 { say("usage: [list | <name> <file.png> | all <folder>]"); return 2 }
+    let taken: u64 = 0
+    for i in 0..book.stories.len() {
+        let name: str = book.stories[i].file()
+        if args[0] != "all" && args[0] != name { continue }
+        book.turn_to(i)
+        let shot: bool = if args[0] == "all" { book.shot(title, "${args[1]}/$name.png") } else { book.shot(title, args[1]) }
+        if !shot { say("could not write the picture of $name to ${args[1]}"); return 1 }
+        taken += 1
+    }
+    if taken == 0 { say("no story is called ${args[0]}: `list` names them"); return 2 }
+    0
+}
+
+/// The open story drawn to fill its room, and handed to the window.
+fn Book.painted(mut b: Book, mut sh: ui.Window) needs { ui.WindowHost } {
+    let pixels: ui.PixelSize = sh.pixel_size()
+    let scale: f32 = if pixels.w == 0 || b.size.w <= 0.0 { 2.0 } else { pixels.w.to_f32() / b.size.w }
+    let room: ui.Size = b.stage()
+    let p: easel.Picture = easel.drawn(b.stories[b.open].solid, b.look, std.num.max((room.w * scale).round().to_u64(), 1), std.num.max((room.h * scale).round().to_u64(), 1))
+    b.picture = sh.replace_image(b.picture, p.pixels, p.wide, p.high)
+    b.stale = false
+}
+
+/// The page as it stands, as a picture, with no window.
+fn Book.shot(mut b: Book, title: str, path: str) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(WINDOW.w, WINDOW.h, title, ui.tokens.Theme.Dark, .Headless {})
+    if !sh.is_open() { return false }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(WINDOW.w, WINDOW.h)
+    b.size = scene.vp()
+    b.picture = ui.ImageId.none()
+    b.painted(mut sh)
+    scene.invalidate()
+    let kind = scene.step_host(b, mut sh)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    sh.screenshot(path)
+}
+
+fn Book.windowed(mut b: Book, title: str) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
+    let sh = ui.Window.open(WINDOW.w, WINDOW.h, title, ui.tokens.Theme.Dark, .Standard {})
+    if !sh.is_open() { say("no window"); return 2 }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(WINDOW.w, WINDOW.h)
+    let silent = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, silent)
+    // Where the pointer last was, while it has hold of the picture.
+    let held: Option<(f64, f64)> = .None
+    // Whether it is over the picture: a scroll does not say where it was.
+    let over: bool = false
+    loop {
+        let view: ui.Size = scene.vp()
+        if view.w != b.size.w || view.h != b.size.h { b.size = view; b.stale = true }
+        if b.stale { b.painted(mut sh); scene.invalidate() }
+        let kind = scene.step_host(b, mut sh)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        for i in 0u64..32 { into[i] = silent }
+        if !sh.poll_inputs(250, mut into, mut scene, mut b, ui.OutlineText {}) { break }
+        for i in 0u64..32 {
+            // Sixteenths of a point: where the pointer is, or how far it scrolled.
+            let (x, y) = (into[i].a.to_f64() / 16.0, into[i].b.to_f64() / 16.0)
+            if into[i].kind == ui.engine.EV_DOWN || into[i].kind == ui.engine.EV_MOVE { over = x > LIST.to_f64() && y < b.stage().h.to_f64() }
+            if into[i].kind == ui.engine.EV_DOWN && over { held = .Some((x, y)) }
+            if into[i].kind == ui.engine.EV_UP || into[i].kind == ui.engine.EV_BLUR { held = .None }
+            if into[i].kind == ui.engine.EV_SCROLL && over {
+                b.look.close = std.f64.clamp(b.look.close * std.f64.exp(y * NEARS), 0.3, 12.0)
+                b.stale = true
+            }
+            if into[i].kind == ui.engine.EV_MOVE && held is .Some((was_x, was_y)) {
+                b.look.around = b.look.around - (x - was_x) * TURNS
+                b.look.up = std.f64.clamp(b.look.up + (y - was_y) * TURNS, -89.0, 89.0)
+                held = .Some((x, y))
+                b.stale = true
+            }
+        }
+    }
+    0
+}

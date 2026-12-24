@@ -1,0 +1,7 @@
+/// Closed, painted solids to build a piece from, and the mesh file it is written to. It asks for
+/// nothing from its host.
+Package {
+    name: "solids"
+    version: "0.1.0"
+    caps: []
+}

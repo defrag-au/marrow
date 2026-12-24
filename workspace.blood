@@ -1,0 +1,3 @@
+Workspace {
+    members: ["solids", "easel", "stories", "solid-stories"]
+}

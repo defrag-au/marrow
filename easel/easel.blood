@@ -1,0 +1,136 @@
+namespace easel
+
+// A solid as a picture, for looking at while it is made: seen square on (nothing gets smaller with
+// distance), lit from over the shoulder, its edges inked. The inside of a face is painted `BEHIND`,
+// which a sound solid never shows, so a hole or a face turned over is seen at once.
+
+/// Where it is looked at from: how far round and how far up, in degrees, and how close (1 fits it in
+/// the picture from any side).
+@derive(Copy)
+pub struct Look {
+    pub around: f64 = -55.0
+    pub up: f64 = 24.0
+    pub close: f64 = 1.0
+}
+
+/// Four bytes a pixel, red, green, blue and solid, a row at a time from the top.
+pub struct Picture {
+    pub wide: u64
+    pub high: u64
+    pub pixels: Vec<u8>
+}
+
+/// A solid's paints are names, and mean something only to whoever uses it: here each is the next of
+/// these, in the order it was first used.
+const PAINTS: [[f64; 3]; 6] = [
+    [196.0, 170.0, 120.0], [120.0, 150.0, 170.0], [150.0, 165.0, 120.0],
+    [180.0, 125.0, 105.0], [150.0, 135.0, 165.0], [170.0, 170.0, 165.0],
+]
+const PAPER: [f64; 3] = [30.0, 32.0, 30.0]
+const INK: [f64; 3] = [14.0, 13.0, 18.0]
+pub const BEHIND: [f64; 3] = [235.0, 40.0, 40.0]
+
+/// The cosine of the least turn that is inked as an edge: 25 degrees.
+const TURN: f64 = 0.906
+/// How much further off the next pixel is, as a share of the solid's size, where one part is in
+/// front of another.
+const JUMP: f64 = 0.06
+
+/// What is nearest at a pixel: how near, which way it faces and its colour.
+@derive(Copy)
+struct Hit {
+    near: f64
+    way: solids.V3
+    tint: [f64; 3]
+}
+
+fn Hit.missed(h: Hit) -> bool { h.near == -std.f64.INFINITY }
+
+pub fn drawn(s: solids.Solid, l: Look, wide: u64, high: u64) -> Picture requires s.at.len() > 0 && wide > 0 && high > 0 {
+    let (sin_a, cos_a) = std.f64.sin_cos(l.around * std.f64.PI / 180.0)
+    let (sin_u, cos_u) = std.f64.sin_cos(l.up * std.f64.PI / 180.0)
+    let to_eye: solids.V3 = solids.v3(cos_u * cos_a, cos_u * sin_a, sin_u)
+    let right: solids.V3 = solids.v3(-sin_a, cos_a, 0.0)
+    let over: solids.V3 = solids.cross(to_eye, right)
+    let light: solids.V3 = solids.unit(solids.add(to_eye, solids.add(solids.mul(right, -0.5), solids.mul(over, 0.9))))
+    let (low, top) = s.bounds()
+    let middle: solids.V3 = solids.mul(solids.add(low, top), 0.5)
+    let round: f64 = std.num.max(solids.length(solids.sub(top, low)) * 0.5, 1e-6)
+    let scale: f64 = std.num.min(wide, high).to_f64() * 0.46 / round * l.close
+    let hits: buf<Hit> = std.buf.filled<Hit>(wide * high, Hit { near: -std.f64.INFINITY, way: solids.v3(0.0, 0.0, 0.0), tint: PAPER })
+    // Across and down in pixels, and toward the eye in metres.
+    let seen: Vec<solids.V3> = []
+    for i in 0..s.at.len() {
+        let p: solids.V3 = solids.sub(s.at[i], middle)
+        seen.push(solids.v3(wide.to_f64() * 0.5 + solids.dot(p, right) * scale, high.to_f64() * 0.5 - solids.dot(p, over) * scale, solids.dot(p, to_eye)))
+    }
+    for f in 0..s.slots.len() {
+        let i: u64 = s.corners[f * 3].to_u64()
+        let j: u64 = s.corners[f * 3 + 1].to_u64()
+        let k: u64 = s.corners[f * 3 + 2].to_u64()
+        let way: solids.V3 = solids.unit(solids.cross(solids.sub(s.at[j], s.at[i]), solids.sub(s.at[k], s.at[i])))
+        let front: bool = solids.dot(way, to_eye) >= 0.0
+        let lit: f64 = 0.45 + 0.55 * std.num.max(0.0, solids.dot(way, light))
+        let base: [f64; 3] = PAINTS[s.slots[f].to_u64() % 6]
+        let tint: [f64; 3] = if front { [base[0] * lit, base[1] * lit, base[2] * lit] } else { BEHIND }
+        // An inside is held back a hair: along the outline it is as near as the face it backs on to.
+        fill(mut hits, wide, high, [seen[i], seen[j], seen[k]], if front { 0.0 } else { round * 1e-4 }, way, tint)
+    }
+    let out: Vec<u8> = []
+    for y in 0..high {
+        for x in 0..wide {
+            let here: Hit = hits[y * wide + x]
+            let inked: bool = (x + 1 < wide && edged(here, hits[y * wide + x + 1], round)) || (y + 1 < high && edged(here, hits[(y + 1) * wide + x], round))
+            let tint: [f64; 3] = if inked { INK } else { here.tint }
+            for c in 0..3u64 { out.push(std.f64.clamp(tint[c], 0.0, 255.0).to_u8()) }
+            out.push(255)
+        }
+    }
+    Picture { wide, high, pixels: move out }
+}
+
+/// Whether there is an edge between two pixels: something starts, one part is in front of another,
+/// or the surface turns.
+fn edged(a: Hit, b: Hit, round: f64) -> bool {
+    if a.missed() || b.missed() { return a.missed() != b.missed() }
+    std.f64.abs(a.near - b.near) > round * JUMP || solids.dot(a.way, b.way) < TURN
+}
+
+/// One face over whatever is behind it.
+fn fill(mut hits: buf<Hit>, wide: u64, high: u64, at: [solids.V3; 3], back: f64, way: solids.V3, tint: [f64; 3]) {
+    let (a, b, c) = (at[0], at[1], at[2])
+    let area: f64 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    // On edge: or it has no size, or is not a number.
+    let faces: bool = std.f64.abs(area) >= 1e-9
+    if !faces { return }
+    let (x0, x1) = span(a.x, b.x, c.x, wide)
+    let (y0, y1) = span(a.y, b.y, c.y, high)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let v: f64 = ((px - a.x) * (c.y - a.y) - (py - a.y) * (c.x - a.x)) / area
+            let w: f64 = ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) / area
+            if v < 0.0 || w < 0.0 || v + w > 1.0 { continue }
+            let near: f64 = a.z + v * (b.z - a.z) + w * (c.z - a.z) - back
+            if near > hits[y * wide + x].near { hits[y * wide + x] = Hit { near, way, tint } }
+        }
+    }
+}
+
+/// The pixels three places run across, of `many`: the first, and the one after the last.
+fn span(a: f64, b: f64, c: f64, many: u64) -> (u64, u64) {
+    let last: f64 = many.to_f64()
+    (
+        std.f64.clamp(std.num.min(a, std.num.min(b, c)), 0.0, last).to_u64(),
+        std.f64.clamp(std.num.max(a, std.num.max(b, c)) + 1.0, 0.0, last).to_u64(),
+    )
+}
+
+/// How many of its pixels show the inside of something.
+pub fn Picture.inside(p: Picture) -> u64 {
+    let many: u64 = 0
+    for i in 0..p.wide * p.high {
+        if p.pixels[i * 4] == BEHIND[0].to_u8() && p.pixels[i * 4 + 1] == BEHIND[1].to_u8() && p.pixels[i * 4 + 2] == BEHIND[2].to_u8() { many += 1 }
+    }
+    many
+}
