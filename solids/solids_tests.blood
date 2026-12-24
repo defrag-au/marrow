@@ -1,0 +1,191 @@
+namespace solids
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1e-9 }
+
+test "a slab is closed, faces outward and holds its size" {
+    let s: Solid = Solid.empty()
+    s.slab(rolled(v3(3.0, -1.0, 2.0), 25.0), v3(0.0, 0.5, 0.0), v3(1.0, 0.5, 0.25), "metal")
+    assert s.flaws() == 0
+    assert near(s.holds(), 1.0)
+}
+
+test "a beam is as long as its ends are apart, standing or lying" {
+    let s: Solid = Solid.empty()
+    s.beam(v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 5.0), 0.5, 0.25, "metal")
+    s.beam(v3(1.0, 0.0, 0.0), v3(4.0, 4.0, 0.0), 0.5, 0.25, "metal")
+    assert s.flaws() == 0
+    assert near(s.holds(), 9.0 * 0.125)
+}
+
+test "a tube is closed, whichever way it runs" {
+    for b in [v3(0.0, 0.0, 2.0), v3(2.0, 0.0, 0.0), v3(-1.0, 1.0, -1.0)] {
+        let s: Solid = Solid.empty()
+        s.tube(v3(0.0, 0.0, 0.0), b, 0.5, 4, "rail")
+        assert s.flaws() == 0
+        // Four sides: a square of diagonal 1.
+        assert near(s.holds(), 0.5 * length(b))
+    }
+}
+
+/// A square of half-size `r` about the upright, `h` up, anticlockwise from above.
+priv fn square(r: f64, h: f64) -> Vec<V3> { [v3(r, -r, h), v3(r, r, h), v3(-r, r, h), v3(-r, -r, h)] }
+
+test "a vessel is its outside less its inside" {
+    let s: Solid = Solid.empty()
+    s.loft([square(1.0, 0.0), square(1.0, 2.0), square(0.5, 2.0), square(0.5, 0.5)], "metal")
+    assert s.flaws() == 0
+    assert near(s.holds(), 8.0 - 1.5)
+}
+
+test "a bent bar is closed and keeps its length" {
+    let s: Solid = Solid.empty()
+    s.sweep([v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.0), v3(0.0, 0.0, 3.0)], 0.5, 4, "metal")
+    assert near(s.holds(), 1.5)
+    s.sweep([v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.0), v3(1.0, 0.0, 3.0), v3(3.0, 1.0, 3.0)], 0.2, 6, "metal")
+    assert s.flaws() == 0
+}
+
+test "a bar is as thick after a bend as before it" {
+    let path: Vec<V3> = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.0), v3(1.0, 0.0, 3.0), v3(3.0, 1.0, 3.0), v3(3.0, 3.0, 3.5)]
+    let long: f64 = 0.0
+    for i in 1..path.len() { long += length(sub(path[i], path[i - 1])) }
+    for sides in [4u32, 7, 12] {
+        let s: Solid = Solid.empty()
+        s.sweep(path, 0.2, sides, "metal")
+        assert s.flaws() == 0
+        // Its section, all the way along.
+        let section: f64 = sides.to_f64() * 0.5 * 0.04 * std.f64.sin(std.f64.TAU / sides.to_f64())
+        assert near(s.holds(), section * long)
+    }
+}
+
+test "a block holds its size, and one with no height is a flaw" {
+    let s: Solid = Solid.empty()
+    s.block(v3(-1.0, 0.0, 2.0), v3(1.0, 3.0, 2.5), "metal")
+    assert s.flaws() == 0
+    assert near(s.holds(), 3.0)
+    let (low, high) = s.bounds()
+    assert low.x == -1.0 && low.z == 2.0 && high.y == 3.0
+    let flat: Solid = Solid.empty()
+    flat.block(v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), "metal")
+    assert flat.flaws() > 0
+}
+
+test "a taper holds what a pyramid cut short does, whichever way it runs" {
+    for b in [v3(0.0, 0.0, 3.0), v3(3.0, 0.0, 0.0), v3(0.0, 0.0, -3.0), v3(-1.0, 2.0, -2.0)] {
+        let s: Solid = Solid.empty()
+        s.taper(v3(0.0, 0.0, 0.0), b, 1.0, 0.5, 4, "rail")
+        assert s.flaws() == 0
+        // Squares of 2 and 0.5: a third of the length, times both and the mean between them.
+        assert near(s.holds(), 2.0 + 0.5 + 1.0)
+    }
+}
+
+test "what is turned on a lathe may be waisted, and is closed" {
+    let s: Solid = Solid.empty()
+    s.spun(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.0), [[0.0, 1.0], [0.5, 0.25], [0.5, 0.75], [1.0, 1.0]], 28, "metal")
+    assert s.flaws() == 0
+    assert s.holds() > 0.0
+}
+
+test "a ball is closed, and nears a ball's own size as it is made finer" {
+    let off: f64 = std.f64.INFINITY
+    for fine in [2u32, 8, 32] {
+        let s: Solid = Solid.empty()
+        s.ball(tipped(v3(4.0, 0.0, 1.0), 40.0), v3(1.0, 2.0, 0.5), fine, fine * 2, "metal")
+        assert s.flaws() == 0
+        let short: f64 = 4.0 / 3.0 * std.f64.PI - s.holds()
+        assert short > 0.0 && short < off
+        off = short
+    }
+    assert off < 0.05
+}
+
+test "a hoop is a bar bent round, right side out" {
+    for way in [v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(1.0, -1.0, 2.0)] {
+        let s: Solid = Solid.empty()
+        s.hoop(v3(1.0, 2.0, 3.0), way, 2.0, 0.1, 96, 24, "metal")
+        assert s.flaws() == 0
+        // The bar's own section, all the way round its middle.
+        assert std.f64.abs(s.holds() - 2.0 * std.f64.PI * std.f64.PI * 2.0 * 0.01) < 0.01
+    }
+}
+
+test "a sheet is as thick as its two lines are apart" {
+    let s: Solid = Solid.empty()
+    let outside: Vec<V3> = [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 3.0, 0.0)]
+    let inside: Vec<V3> = [v3(0.0, 0.5, 0.0), v3(3.5, 0.5, 0.0), v3(3.5, 3.0, 0.0)]
+    s.sheet(outside, inside, 1.0, 3.0, "metal")
+    assert s.flaws() == 0
+    assert near(s.holds(), 2.0 * (4.0 * 0.5 + 2.5 * 0.5))
+}
+
+test "a small part inside out is found among larger ones" {
+    let s: Solid = Solid.empty()
+    s.block(v3(0.0, 0.0, 0.0), v3(9.0, 9.0, 9.0), "metal")
+    assert s.flaws() == 0
+    // Its rings go clockwise.
+    s.loft([[v3(0.0, 0.0, 10.0), v3(0.0, 1.0, 10.0), v3(1.0, 0.0, 10.0)], [v3(0.0, 0.0, 11.0), v3(0.0, 1.0, 11.0), v3(1.0, 0.0, 11.0)]], "rail")
+    assert s.holds() > 0.0
+    assert s.flaws() == 1
+}
+
+test "a place that is not a number is a flaw" {
+    let s: Solid = Solid.empty()
+    s.block(v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), "metal")
+    s.at[0] = v3(std.f64.NAN, 0.0, 0.0)
+    assert s.flaws() > 0
+}
+
+test "rings that do not match are refused" {
+    assert matched([square(1.0, 0.0), square(1.0, 1.0)])
+    assert !matched([square(1.0, 0.0), [v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 1.0), v3(0.0, 1.0, 1.0)]])
+    assert !matched([[v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)]])
+}
+
+test "what is taken in keeps its paint, and settles on the ground" {
+    let part: Solid = Solid.empty()
+    part.slab(tipped(v3(0.0, 0.0, 5.0), 30.0), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), "rail")
+    part.settle()
+    assert near(part.lowest(), 0.0)
+    let s: Solid = Solid.empty()
+    s.slab(upright(v3(0.0, 0.0, 1.0)), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), "metal")
+    s.take(part)
+    assert s.flaws() == 0
+    assert near(s.holds(), 16.0)
+    assert s.paints[s.slots[12].to_u64()] == "rail"
+}
+
+test "a block rests on its narrower side, and on an edge it rests on nothing" {
+    let flat: Solid = Solid.empty()
+    flat.slab(upright(v3(0.0, 0.0, 1.0)), v3(0.0, 0.0, 0.0), v3(3.0, 0.5, 1.0), "metal")
+    assert near(flat.rests(), 1.0)
+    let edge: Solid = Solid.empty()
+    edge.slab(rolled(v3(0.0, 0.0, 0.0), 45.0), v3(0.0, 0.0, 0.0), v3(3.0, 1.0, 1.0), "metal")
+    edge.settle()
+    assert near(edge.rests(), 0.0)
+}
+
+test "a hole and a face turned over are both found" {
+    let s: Solid = Solid.empty()
+    s.slab(upright(v3(0.0, 0.0, 0.0)), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), "metal")
+    let turned: Solid = s.clone()
+    let first: u32 = turned.corners[0]
+    turned.corners[0] = turned.corners[1]
+    turned.corners[1] = first
+    assert turned.flaws() > 0
+    for _ in 0..3u64 { let _ = s.corners.pop()? }
+    let _ = s.slots.pop()?
+    assert s.flaws() > 0
+}
+
+test "each paint has one slot, and every face is in one" {
+    let s: Solid = Solid.empty()
+    for paint in ["metal", "rail", "metal"] {
+        s.slab(upright(v3(0.0, 0.0, 0.0)), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), paint)
+    }
+    let f: Filed = s.filed()
+    assert f.paints.len() == 2
+    assert f.slots.len() * 3 == f.corners.len()
+    assert f.slots[0] == 0 && f.slots[12] == 1 && f.slots[24] == 0
+}

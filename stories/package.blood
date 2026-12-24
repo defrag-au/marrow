@@ -1,0 +1,13 @@
+/// A storybook of solids: a window with a list of them, one drawn at a time to be turned about, or
+/// any of them as a picture and no window. A project shows its own by calling `stories.told` with
+/// them from a program of its own; `solid-stories` is the pattern.
+Package {
+    name: "stories"
+    version: "0.1.0"
+    caps: [.Fs, .Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "solids", caps: [] }
+        Dep { name: "easel", caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

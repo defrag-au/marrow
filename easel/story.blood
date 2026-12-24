@@ -1,0 +1,107 @@
+namespace easel
+
+// A story: a solid with a name, there to be looked at. `stories` puts them in a window.
+
+/// What a story is there to show.
+@derive(Copy, Eq)
+pub enum Shows {
+    /// Something right: a flaw in it is a fault.
+    Sound
+    /// Something wrong, to see what wrong looks like.
+    Broken
+}
+
+pub struct Story {
+    /// What it is called in the list, and what its picture's file is called.
+    pub name: str
+    pub shows: Shows
+    pub solid: solids.Solid
+}
+
+/// A story of a sound solid, `build` putting it together.
+pub fn story(name: str, build: |mut solids.Solid| -> ()) -> Story {
+    let s: solids.Solid = solids.Solid.empty()
+    build(mut s)
+    Story { name: name.clone(), shows: .Sound, solid: move s }
+}
+
+/// Whether it is what it says it is.
+pub fn Story.holds_up(s: Story) -> bool { (s.solid.flaws() == 0) == (s.shows == .Sound) }
+
+/// To two places.
+priv fn metres(x: f64) -> str {
+    let hundredths: u64 = std.f64.round(std.f64.abs(x) * 100.0).to_u64()
+    let rest: u64 = hundredths % 100
+    let sign: str = if x < 0.0 && hundredths > 0 { "-" } else { "" }
+    "$sign${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// What it comes to, in a line.
+pub fn Story.facts(s: Story) -> str requires s.solid.at.len() > 0 {
+    let (low, high) = s.solid.bounds()
+    let flaws: u64 = s.solid.flaws()
+    let size: str = "${metres(high.x - low.x)} x ${metres(high.y - low.y)} x ${metres(high.z - low.z)} m"
+    let sound: str = if flaws == 0 { "sound" } else if flaws == 1 { "1 flaw" } else { "$flaws flaws" }
+    "$sound   ${s.solid.slots.len()} faces   $size   holds ${metres(s.solid.holds())} cubic metres"
+}
+
+/// Its name as a file's: letters and numbers, and one dash for anything else.
+pub fn Story.file(s: Story) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.name.len() {
+        let c: u8 = std.text.ascii_lower(s.name.byte(i))
+        let plain: bool = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if plain { out.push(c) } else if out.len() > 0 && out[out.len() - 1] != 45 { out.push(45) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Every shape `solids` makes, and some that are broken.
+pub fn shapes() -> Vec<Story> {
+    let o: solids.V3 = solids.v3(0.0, 0.0, 0.0)
+    let up: solids.V3 = solids.v3(0.0, 0.0, 2.0)
+    [
+        story("block", |mut s| s.block(o, solids.v3(2.0, 1.0, 1.5), "a")),
+        story("slab", |mut s| s.slab(solids.tipped(o, 25.0), o, solids.v3(1.0, 1.0, 0.1), "a")),
+        story("beam", |mut s| s.beam(o, solids.v3(2.0, 1.0, 1.0), 0.3, 0.15, "a")),
+        story("tube", |mut s| s.tube(o, up, 0.5, 16, "a")),
+        story("taper", |mut s| s.taper(o, up, 0.8, 0.3, 28, "a")),
+        story("spun", |mut s| s.spun(o, up, [[0.0, 0.7], [0.1, 0.8], [0.45, 0.8], [0.7, 0.3], [0.9, 0.3], [1.0, 0.4]], 28, "a")),
+        story("ball", |mut s| s.ball(solids.tipped(o, 20.0), solids.v3(1.0, 1.0, 0.6), 14, 28, "a")),
+        story("hoop", |mut s| s.hoop(o, solids.v3(1.0, 0.0, 1.0), 1.0, 0.15, 40, 12, "a")),
+        story("sweep", |mut s| s.sweep([o, solids.v3(0.0, 0.0, 1.4), solids.v3(0.5, 0.0, 2.0), solids.v3(1.6, 0.4, 2.0)], 0.18, 14, "a")),
+        story("sheet", |mut s| s.sheet(
+            [o, solids.v3(2.0, 0.0, 0.0), solids.v3(2.6, 0.6, 0.0), solids.v3(2.6, 2.0, 0.0)],
+            [solids.v3(0.0, 0.2, 0.0), solids.v3(1.9, 0.2, 0.0), solids.v3(2.4, 0.7, 0.0), solids.v3(2.4, 2.0, 0.0)], 0.0, 1.2, "a")),
+        story("loft, a vessel", |mut s| s.loft([circle(0.6, 0.0), circle(1.0, 1.4), circle(0.9, 1.4), circle(0.5, 0.1)], "a")),
+        story("band", |mut s| s.band([circle(1.0, 0.0), circle(1.0, 0.5), circle(0.8, 0.5), circle(0.8, 0.0)], "a")),
+        story("paints", |mut s| for k in 0..6u64 {
+            let x: f64 = k.to_f64()
+            s.block(solids.v3(x, 0.0, 0.0), solids.v3(x + 0.8, 1.0, 1.0), "paint $k")
+        }),
+        broken("a face gone", |mut s| for k in 0..3u64 { s.corners[36 + k] = s.corners[36] }),
+        broken("inside out", |mut s| for f in 0..s.slots.len() {
+            let first: u32 = s.corners[f * 3]
+            s.corners[f * 3] = s.corners[f * 3 + 1]
+            s.corners[f * 3 + 1] = first
+        }),
+    ]
+}
+
+/// A ball with something done to it.
+priv fn broken(how: str, spoil: |mut solids.Solid| -> ()) -> Story {
+    let s: solids.Solid = solids.Solid.empty()
+    s.ball(solids.upright(solids.v3(0.0, 0.0, 0.0)), solids.v3(1.0, 1.0, 1.0), 10, 20, "a")
+    spoil(mut s)
+    Story { name: "broken: $how", shows: .Broken, solid: move s }
+}
+
+/// A ring of 28 points `r` about the upright, `h` up.
+priv fn circle(r: f64, h: f64) -> Vec<solids.V3> {
+    let out: Vec<solids.V3> = []
+    for k in 0..28u64 {
+        let (sin, cos) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / 28.0)
+        out.push(solids.v3(r * cos, r * sin, h))
+    }
+    out
+}

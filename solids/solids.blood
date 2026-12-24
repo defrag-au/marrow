@@ -1,0 +1,491 @@
+namespace solids
+
+// Closed solids, to build a piece from: every one is wound outward and has no hole in it, and
+// `Solid.flaws` is what holds it to that. Metres, z up.
+
+/// A place or a way. In 64 bits, where Blood's own `math` is in 32: a piece is worked out finely and
+/// rounded once, when it is written.
+@derive(Copy, std.Json)
+pub struct V3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+pub fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn mul(a: V3, k: f64) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn length(a: V3) -> f64 { std.f64.sqrt(dot(a, a)) }
+
+/// `a` at length 1, or `a` itself if it has no length.
+pub fn unit(a: V3) -> V3 {
+    let l: f64 = length(a)
+    if l < 1e-12 { a } else { mul(a, 1.0 / l) }
+}
+
+/// Where a part's own middle stands, and which way its three axes run.
+@derive(Copy)
+pub struct Stand {
+    pub at: V3
+    pub x: V3
+    pub y: V3
+    pub z: V3
+}
+
+/// Upright at `at`, square to the world.
+pub fn upright(at: V3) -> Stand { Stand { at, x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0) } }
+
+/// At `at`, rolled `degrees` about x: a positive roll carries its top toward -y.
+pub fn rolled(at: V3, degrees: f64) -> Stand {
+    let t: f64 = degrees * std.f64.PI / 180.0
+    let (s, c) = std.f64.sin_cos(t)
+    Stand { at, x: v3(1.0, 0.0, 0.0), y: v3(0.0, c, s), z: v3(0.0, -s, c) }
+}
+
+/// At `at`, tipped `degrees` about y: its top goes toward +x.
+pub fn tipped(at: V3, degrees: f64) -> Stand {
+    let (s, c) = std.f64.sin_cos(degrees * std.f64.PI / 180.0)
+    Stand { at, x: v3(c, 0.0, -s), y: v3(0.0, 1.0, 0.0), z: v3(s, 0.0, c) }
+}
+
+/// At `at`, its x along `way` and its y level.
+pub fn pointing(at: V3, way: V3) -> Stand {
+    let x: V3 = unit(way)
+    let level: V3 = cross(v3(0.0, 0.0, 1.0), x)
+    let y: V3 = if length(level) < 1e-4 { v3(0.0, 1.0, 0.0) } else { unit(level) }
+    Stand { at, x, y, z: cross(x, y) }
+}
+
+pub fn Stand.place(s: Stand, p: V3) -> V3 { add(s.at, add(add(mul(s.x, p.x), mul(s.y, p.y)), mul(s.z, p.z))) }
+
+/// Triangles, each in one of the named paints.
+pub struct Solid {
+    pub at: Vec<V3>
+    pub corners: Vec<u32>
+    /// Which of `paints` each triangle is in.
+    pub slots: Vec<u32>
+    pub paints: Vec<str>
+}
+
+pub fn Solid.empty() -> Solid { Solid { at: [], corners: [], slots: [], paints: [] } }
+
+/// The slot `paint` has, given one if it is new.
+priv fn Solid.slot(mut s: Solid, paint: str) -> u32 {
+    for i in 0..s.paints.len() { if s.paints[i] == paint { return i.to_u32() } }
+    s.paints.push(paint.clone())
+    s.paints.len().to_u32() - 1
+}
+
+priv fn Solid.face(mut s: Solid, a: u32, b: u32, c: u32, slot: u32) {
+    s.corners.push(a)
+    s.corners.push(b)
+    s.corners.push(c)
+    s.slots.push(slot)
+}
+
+priv fn Solid.quad(mut s: Solid, a: u32, b: u32, c: u32, d: u32, slot: u32) {
+    s.face(a, b, c, slot)
+    s.face(a, c, d, slot)
+}
+
+/// A box in `stand`'s space: its middle, and half its size along each axis.
+pub fn Solid.slab(mut s: Solid, stand: Stand, middle: V3, half: V3, paint: str) {
+    let slot: u32 = s.slot(paint)
+    let o: u32 = s.at.len().to_u32()
+    for up in [-1.0f64, 1.0] {
+        s.at.push(stand.place(add(middle, v3(-half.x, -half.y, up * half.z))))
+        s.at.push(stand.place(add(middle, v3(half.x, -half.y, up * half.z))))
+        s.at.push(stand.place(add(middle, v3(half.x, half.y, up * half.z))))
+        s.at.push(stand.place(add(middle, v3(-half.x, half.y, up * half.z))))
+    }
+    s.quad(o, o + 3, o + 2, o + 1, slot)
+    s.quad(o + 4, o + 5, o + 6, o + 7, slot)
+    s.quad(o, o + 1, o + 5, o + 4, slot)
+    s.quad(o + 1, o + 2, o + 6, o + 5, slot)
+    s.quad(o + 2, o + 3, o + 7, o + 6, slot)
+    s.quad(o + 3, o, o + 4, o + 7, slot)
+}
+
+/// A block square to the world, from its `low` corner to its `high` one.
+pub fn Solid.block(mut s: Solid, low: V3, high: V3, paint: str) {
+    s.loft([
+        [v3(low.x, low.y, low.z), v3(high.x, low.y, low.z), v3(high.x, high.y, low.z), v3(low.x, high.y, low.z)],
+        [v3(low.x, low.y, high.z), v3(high.x, low.y, high.z), v3(high.x, high.y, high.z), v3(low.x, high.y, high.z)],
+    ], paint)
+}
+
+/// A box section from `a` to `b`, `wide` across (level) and `deep`.
+pub fn Solid.beam(mut s: Solid, a: V3, b: V3, wide: f64, deep: f64, paint: str) {
+    let run: f64 = length(sub(b, a))
+    s.slab(pointing(mul(add(a, b), 0.5), sub(b, a)), v3(0.0, 0.0, 0.0), v3(run * 0.5, wide * 0.5, deep * 0.5), paint)
+}
+
+/// A round bar from `a` to `b`, of so many `sides`, its ends closed.
+pub fn Solid.tube(mut s: Solid, a: V3, b: V3, radius: f64, sides: u32, paint: str) requires sides >= 3 {
+    let slot: u32 = s.slot(paint)
+    let way: V3 = unit(sub(b, a))
+    let aside: V3 = if std.f64.abs(way.z) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let u: V3 = unit(cross(way, aside))
+    let v: V3 = cross(way, u)
+    let o: u32 = s.at.len().to_u32()
+    for end in [a, b] {
+        for k in 0..sides {
+            let (sin, cos) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / sides.to_f64())
+            s.at.push(add(end, mul(add(mul(u, cos), mul(v, sin)), radius)))
+        }
+    }
+    s.at.push(a)
+    s.at.push(b)
+    for k in 0..sides {
+        let next: u32 = (k + 1) % sides
+        s.quad(o + k, o + next, o + sides + next, o + sides + k, slot)
+        s.face(o + sides * 2, o + next, o + k, slot)
+        s.face(o + sides * 2 + 1, o + sides + k, o + sides + next, slot)
+    }
+}
+
+/// Two ways square to `way` and to each other, to go round it by: anticlockwise, seen from where it
+/// is going.
+priv fn about(way: V3) -> (V3, V3) {
+    let aside: V3 = if std.f64.abs(way.z) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let u: V3 = unit(cross(aside, way))
+    (u, cross(way, u))
+}
+
+/// A round bar from `a` to `b`, `ra` thick at one end and `rb` at the other, its ends closed.
+pub fn Solid.taper(mut s: Solid, a: V3, b: V3, ra: f64, rb: f64, sides: u32, paint: str) requires sides >= 3 {
+    s.spun(a, b, [[0.0, ra], [1.0, rb]], sides, paint)
+}
+
+/// Turned on a lathe, its ends closed: each of `profile` is how far from `a` to `b`, and how thick
+/// there. No thickness may be nothing: a point at an end is `ball`'s, or a very fine one.
+pub fn Solid.spun(mut s: Solid, a: V3, b: V3, profile: Vec<[f64; 2]>, sides: u32, paint: str) requires profile.len() >= 2 && sides >= 3 {
+    let (u, v) = about(unit(sub(b, a)))
+    let rings: Vec<Vec<V3>> = []
+    for i in 0..profile.len() {
+        let on: V3 = add(a, mul(sub(b, a), profile[i][0]))
+        let ring: Vec<V3> = []
+        for k in 0..sides {
+            let t: f64 = std.f64.TAU * k.to_f64() / sides.to_f64()
+            ring.push(add(on, add(mul(u, profile[i][1] * std.f64.cos(t)), mul(v, profile[i][1] * std.f64.sin(t)))))
+        }
+        rings.push(ring)
+    }
+    s.loft(rings, paint)
+}
+
+/// A ball in `stand`'s space, `radii` along each of its axes: squashed, if they differ. `rings` from
+/// pole to pole, and so many `sides`.
+pub fn Solid.ball(mut s: Solid, stand: Stand, radii: V3, rings: u32, sides: u32, paint: str) requires rings >= 2 && sides >= 3 {
+    let slot: u32 = s.slot(paint)
+    let top: u32 = s.at.len().to_u32()
+    s.at.push(stand.place(v3(0.0, 0.0, radii.z)))
+    for i in 1..rings {
+        let (wide, high) = std.f64.sin_cos(std.f64.PI * i.to_f64() / rings.to_f64())
+        for k in 0..sides {
+            let (sin, cos) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / sides.to_f64())
+            s.at.push(stand.place(v3(radii.x * wide * cos, radii.y * wide * sin, radii.z * high)))
+        }
+    }
+    let foot: u32 = s.at.len().to_u32()
+    s.at.push(stand.place(v3(0.0, 0.0, -radii.z)))
+    for k in 0..sides {
+        let next: u32 = (k + 1) % sides
+        s.face(top, top + 1 + k, top + 1 + next, slot)
+        s.face(foot, foot - sides + next, foot - sides + k, slot)
+        for i in 0..rings - 2 {
+            let upper: u32 = top + 1 + i * sides
+            let lower: u32 = upper + sides
+            s.quad(lower + k, lower + next, upper + next, upper + k, slot)
+        }
+    }
+}
+
+/// A hoop of round bar `thick`, `radius` out from `middle` to the bar's own middle, facing `way`: so
+/// many `spans` round it, of so many `sides`.
+pub fn Solid.hoop(mut s: Solid, middle: V3, way: V3, radius: f64, thick: f64, spans: u32, sides: u32, paint: str) requires spans >= 3 && sides >= 3 {
+    let slot: u32 = s.slot(paint)
+    let n: V3 = unit(way)
+    let (u, v) = about(n)
+    let o: u32 = s.at.len().to_u32()
+    for i in 0..spans {
+        let a: f64 = std.f64.TAU * i.to_f64() / spans.to_f64()
+        let out: V3 = add(mul(u, std.f64.cos(a)), mul(v, std.f64.sin(a)))
+        for j in 0..sides {
+            let b: f64 = std.f64.TAU * j.to_f64() / sides.to_f64()
+            s.at.push(add(middle, add(mul(out, radius + thick * std.f64.cos(b)), mul(n, thick * std.f64.sin(b)))))
+        }
+    }
+    for i in 0..spans {
+        let here: u32 = o + i * sides
+        let there: u32 = o + (i + 1) % spans * sides
+        for j in 0..sides {
+            let next: u32 = (j + 1) % sides
+            s.quad(here + j, there + j, there + next, here + next, slot)
+        }
+    }
+}
+
+/// A bent sheet stood on end, from `low` to `high`: its outside and its inside as lines of as many
+/// points each, seen from above and going the same way round (anticlockwise). Their own heights are
+/// not used.
+pub fn Solid.sheet(mut s: Solid, outside: Vec<V3>, inside: Vec<V3>, low: f64, high: f64, paint: str) requires outside.len() >= 2 && outside.len() == inside.len() {
+    let slot: u32 = s.slot(paint)
+    let o: u32 = s.at.len().to_u32()
+    for k in 0..outside.len() {
+        s.at.push(v3(outside[k].x, outside[k].y, low))
+        s.at.push(v3(outside[k].x, outside[k].y, high))
+        s.at.push(v3(inside[k].x, inside[k].y, low))
+        s.at.push(v3(inside[k].x, inside[k].y, high))
+    }
+    let last: u32 = outside.len().to_u32() - 1
+    for k in 0..last {
+        let a: u32 = o + k * 4
+        let b: u32 = a + 4
+        s.quad(a, b, b + 1, a + 1, slot)
+        s.quad(b + 2, a + 2, a + 3, b + 3, slot)
+        s.quad(a + 1, b + 1, b + 3, a + 3, slot)
+        s.quad(b, a, a + 2, b + 2, slot)
+    }
+    s.quad(o + 2, o, o + 1, o + 3, slot)
+    let e: u32 = o + last * 4
+    s.quad(e, e + 2, e + 3, e + 1, slot)
+}
+
+/// Whether every ring has as many points, and enough to go round something.
+pub fn matched(rings: Vec<Vec<V3>>) -> bool {
+    for i in 0..rings.len() { if rings[i].len() < 3 || rings[i].len() != rings[0].len() { return false } }
+    true
+}
+
+/// A skin over rings of as many points each, one after another, and a lid on each end. Rings go
+/// anticlockwise seen from where the skin is going, so one that goes up a vessel's outside, over
+/// its rim and down its inside is a vessel with a wall.
+pub fn Solid.loft(mut s: Solid, rings: Vec<Vec<V3>>, paint: str) requires rings.len() >= 2 && matched(rings) {
+    let slot: u32 = s.slot(paint)
+    let o: u32 = s.at.len().to_u32()
+    let n: u32 = rings[0].len().to_u32()
+    let last: u32 = rings.len().to_u32() - 1
+    s.skin(rings, last, slot)
+    s.lid(rings[0], o, true, slot)
+    s.lid(rings[rings.len() - 1], o + last * n, false, slot)
+}
+
+/// A skin over rings whose last goes back to the first: a band round something, of any section, open
+/// through its middle.
+pub fn Solid.band(mut s: Solid, rings: Vec<Vec<V3>>, paint: str) requires rings.len() >= 3 && matched(rings) {
+    let slot: u32 = s.slot(paint)
+    s.skin(rings, rings.len().to_u32(), slot)
+}
+
+priv fn Solid.skin(mut s: Solid, rings: Vec<Vec<V3>>, spans: u32, slot: u32) {
+    let o: u32 = s.at.len().to_u32()
+    let n: u32 = rings[0].len().to_u32()
+    let many: u32 = rings.len().to_u32()
+    for i in 0..rings.len() { for k in 0..rings[i].len() { s.at.push(rings[i][k]) } }
+    for i in 0..spans {
+        for k in 0..n {
+            let here: u32 = o + i * n
+            let there: u32 = o + (i + 1) % many * n
+            let next: u32 = (k + 1) % n
+            s.quad(here + k, here + next, there + next, there + k, slot)
+        }
+    }
+}
+
+/// A fan over a ring from its middle.
+priv fn Solid.lid(mut s: Solid, ring: Vec<V3>, first: u32, under: bool, slot: u32) {
+    let n: u32 = ring.len().to_u32()
+    let mid: V3 = v3(0.0, 0.0, 0.0)
+    for k in 0..ring.len() { mid = add(mid, mul(ring[k], 1.0 / n.to_f64())) }
+    let c: u32 = s.at.len().to_u32()
+    s.at.push(mid)
+    for k in 0..n {
+        let next: u32 = (k + 1) % n
+        if under { s.face(c, first + next, first + k, slot) } else { s.face(c, first + k, first + next, slot) }
+    }
+}
+
+/// A round bar bent along `path`, of so many `sides`, its ends closed. Each bend is mitred, so the
+/// bar is as thick between bends as it is at its ends.
+pub fn Solid.sweep(mut s: Solid, path: Vec<V3>, radius: f64, sides: u32, paint: str) requires path.len() >= 2 && sides >= 3 {
+    let rings: Vec<Vec<V3>> = []
+    let into: V3 = unit(sub(path[1], path[0]))
+    let aside: V3 = if std.f64.abs(into.z) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    // Square to the stretch it is on.
+    let u: V3 = unit(sub(aside, mul(into, dot(aside, into))))
+    for i in 0..path.len() {
+        let from: V3 = if i > 0 && i + 1 < path.len() { unit(sub(path[i + 1], path[i])) } else { into }
+        // The way through the bend, square to the cut; and how much longer the cut is than the bar is
+        // thick, held to twice for a bend so sharp that it would run away.
+        let way: V3 = unit(add(into, from))
+        let longer: f64 = 1.0 / std.num.max(dot(into, way), 0.5)
+        let v: V3 = cross(into, u)
+        let ring: Vec<V3> = []
+        for k in 0..sides {
+            let (sin, cos) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / sides.to_f64())
+            let off: V3 = mul(add(mul(u, cos), mul(v, sin)), radius)
+            // Along the bar to the cut.
+            ring.push(add(path[i], sub(off, mul(into, dot(off, way) * longer))))
+        }
+        rings.push(ring)
+        // Mirrored in the cut, so the next stretch goes on from the same ring and does not twist.
+        u = sub(u, mul(way, 2.0 * dot(u, way)))
+        into = from
+    }
+    s.loft(rings, paint)
+}
+
+/// `part` put in with the rest.
+pub fn Solid.take(mut s: Solid, part: Solid) {
+    let o: u32 = s.at.len().to_u32()
+    for i in 0..part.at.len() { s.at.push(part.at[i]) }
+    for f in 0..part.slots.len() {
+        let slot: u32 = s.slot(part.paints[part.slots[f].to_u64()])
+        s.face(o + part.corners[f * 3], o + part.corners[f * 3 + 1], o + part.corners[f * 3 + 2], slot)
+    }
+}
+
+/// The corners of the smallest block it fits in, square to the world: its low one and its high one.
+pub fn Solid.bounds(s: Solid) -> (V3, V3) requires s.at.len() > 0 {
+    let (low, high) = (s.at[0], s.at[0])
+    for i in 1..s.at.len() {
+        let p: V3 = s.at[i]
+        low = v3(std.num.min(low.x, p.x), std.num.min(low.y, p.y), std.num.min(low.z, p.z))
+        high = v3(std.num.max(high.x, p.x), std.num.max(high.y, p.y), std.num.max(high.z, p.z))
+    }
+    (low, high)
+}
+
+/// How high its lowest place is.
+pub fn Solid.lowest(s: Solid) -> f64 {
+    let low: f64 = std.f64.INFINITY
+    for i in 0..s.at.len() { low = std.num.min(low, s.at[i].z) }
+    low
+}
+
+/// How far across the ground it touches is, the narrower way of x and y: nothing if it is on a
+/// point or an edge.
+pub fn Solid.rests(s: Solid) -> f64 {
+    let (west, east) = (std.f64.INFINITY, -std.f64.INFINITY)
+    let (south, north) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for i in 0..s.at.len() {
+        let p: V3 = s.at[i]
+        if p.z < 0.03 {
+            west = std.num.min(west, p.x)
+            east = std.num.max(east, p.x)
+            south = std.num.min(south, p.y)
+            north = std.num.max(north, p.y)
+        }
+    }
+    std.num.max(0.0, std.num.min(east - west, north - south))
+}
+
+/// Lifted or lowered until it lies on the ground.
+pub fn Solid.settle(mut s: Solid) {
+    let by: f64 = s.lowest()
+    for i in 0..s.at.len() { s.at[i].z = s.at[i].z - by }
+}
+
+priv fn Solid.corner(s: Solid, i: u64) -> V3 { s.at[s.corners[i].to_u64()] }
+
+/// How much it holds: less than nothing if it is inside out.
+pub fn Solid.holds(s: Solid) -> f64 {
+    let total: f64 = 0.0
+    for f in 0..s.slots.len() { total += dot(s.corner(f * 3), cross(s.corner(f * 3 + 1), s.corner(f * 3 + 2))) / 6.0 }
+    total
+}
+
+/// How many edges do not have a face on each side, going opposite ways; how many faces have no size;
+/// and how many of its parts are inside out. None of any, in a sound solid. What it does not see is
+/// one part running through another, or through itself.
+pub fn Solid.flaws(s: Solid) -> u64 { s.gaps() + s.slivers() + s.turned() }
+
+/// Said so that a place that is not a number is a flaw too.
+priv fn Solid.slivers(s: Solid) -> u64 {
+    let wrong: u64 = 0
+    for f in 0..s.slots.len() {
+        let a: V3 = s.corner(f * 3)
+        let sound: bool = length(cross(sub(s.corner(f * 3 + 1), a), sub(s.corner(f * 3 + 2), a))) >= 1e-7
+        if !sound { wrong += 1 }
+    }
+    wrong
+}
+
+/// Parts are what its faces join up: one inside out is lost in what the whole holds.
+priv fn Solid.turned(s: Solid) -> u64 {
+    let joined: Vec<u64> = []
+    let holds: Vec<f64> = []
+    for i in 0..s.at.len() {
+        joined.push(i)
+        holds.push(0.0)
+    }
+    for f in 0..s.slots.len() {
+        let a: u64 = root(mut joined, s.corners[f * 3].to_u64())
+        for k in 1..3u64 {
+            let b: u64 = root(mut joined, s.corners[f * 3 + k].to_u64())
+            joined[b] = a
+        }
+    }
+    for f in 0..s.slots.len() {
+        let part: u64 = root(mut joined, s.corners[f * 3].to_u64())
+        holds[part] = holds[part] + dot(s.corner(f * 3), cross(s.corner(f * 3 + 1), s.corner(f * 3 + 2)))
+    }
+    let wrong: u64 = 0
+    for i in 0..holds.len() { if holds[i] < 0.0 { wrong += 1 } }
+    wrong
+}
+
+/// The place that stands for everything joined to `i`, the way there halved as it is walked.
+priv fn root(mut joined: Vec<u64>, i: u64) -> u64 {
+    let at: u64 = i
+    while joined[at] != at {
+        joined[at] = joined[joined[at]]
+        at = joined[at]
+    }
+    at
+}
+
+priv fn Solid.gaps(s: Solid) -> u64 {
+    let n: u64 = s.at.len()
+    let ways: Vec<u64> = []
+    let back: Vec<u64> = []
+    for f in 0..s.slots.len() {
+        for k in 0..3u64 {
+            let a: u64 = s.corners[f * 3 + k].to_u64()
+            let b: u64 = s.corners[f * 3 + (k + 1) % 3].to_u64()
+            ways.push(a * n + b)
+            back.push(b * n + a)
+        }
+    }
+    ways.sort()
+    back.sort()
+    let wrong: u64 = 0
+    for i in 0..ways.len() {
+        if ways[i] != back[i] || (i > 0 && ways[i] == ways[i - 1]) { wrong += 1 }
+    }
+    wrong
+}
+
+/// The mesh file, for whatever draws it. Three numbers a place and three a face, end to end, since
+/// `std.Json` has no fixed arrays; a slot a face, into `paints`.
+@derive(std.Json)
+pub struct Filed {
+    pub paints: Vec<str>
+    pub places: Vec<f32>
+    pub corners: Vec<u32>
+    pub slots: Vec<u32>
+}
+
+pub fn Solid.filed(s: Solid) -> Filed {
+    let places: Vec<f32> = []
+    for i in 0..s.at.len() {
+        places.push(s.at[i].x.to_f32())
+        places.push(s.at[i].y.to_f32())
+        places.push(s.at[i].z.to_f32())
+    }
+    Filed { paints: s.paints.clone(), places: move places, corners: s.corners.clone(), slots: s.slots.clone() }
+}

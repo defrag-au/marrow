@@ -1,0 +1,8 @@
+/// Draws a solid to pixels on the CPU, for looking at while it is made. It asks for nothing from its
+/// host.
+Package {
+    name: "easel"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "solids", caps: [] }]
+}
