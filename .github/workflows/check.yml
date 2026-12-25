@@ -1,0 +1,60 @@
+name: Check
+
+# Every package checked, tested and linted, and the storybook built and run, with a released Blood.
+# A Mac, because `stories` draws its window with Blood's own `ui` and `cards` is for Metal.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check, test and lint
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The version is here and not a `toolchain:` in workspace.blood, which would also decide the
+      # compiler on our own machines. Moving to another Blood means changing both lines below, and
+      # running `blood pkg lock` with it.
+      - uses: anomalyco/blood/.github/actions/setup-blood@37743b769c9addf5c6ed0357caede6d6e8979992 # v0.0.21
+        with:
+          version: "0.0.21"
+
+      - name: package.lock is up to date
+        run: |
+          blood pkg lock
+          git diff --exit-code -- package.lock
+
+      - name: Check
+        run: blood check
+
+      # The rest run even if one before them fails, so one push shows everything that is wrong.
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: blood test
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: blood lint
+
+      - name: Build the storybook
+        id: storybook
+        if: ${{ !cancelled() }}
+        run: BLOOD="$(command -v blood)" stories/build.sh
+
+      - name: Run the storybook
+        if: ${{ !cancelled() && steps.storybook.outcome == 'success' }}
+        run: .tmp/stories list
