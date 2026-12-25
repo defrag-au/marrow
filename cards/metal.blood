@@ -1,0 +1,180 @@
+namespace cards
+
+/// The shading of a card, in Metal's language, to put in front of a project's own shaders. It is only
+/// functions, all of them `card_…`: the project has the vertices, the textures and the passes. Call
+/// `card_shaded` for each dot of a `Mesh`. It gives light, not a colour for a screen, and may be well over 1,
+/// so draw it to a floating-point texture and bring it down to a screen after.
+///
+/// `faces` is an array of prints and `figures` says how many slices after a card's face its figure is; the
+/// alpha of a face or a back is how much foil shows there, and that of a figure how much it covers.
+/// `covers` is how much of the dot the card covers: give it as the alpha with alpha-to-coverage on.
+pub const METAL: str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+struct CardLamp { float4 way; float4 light; };    // toward it, and half how wide; its light, and half how high
+
+struct CardScene {
+    float4 room;      // what is mirrored where there is no lamp, the light on plain ink, how strong rainbows are; how far off the eye is
+    float4 paper;     // a card: how wide, how tall, how round (cm)
+    float4 window;    // its rim and where its figure is cut off, as shares; how far the figure stands off
+    CardLamp lamps[4];
+};
+
+// ── noise
+
+static float card_hash(int2 p) {
+    uint2 q = uint2(p) * uint2(1597334673u, 3812015801u);
+    uint h = (q.x ^ q.y) * 1597334673u;
+    h ^= h >> 15;
+    h *= 2798796415u;
+    return float((h ^ (h >> 13)) & 0xffffffu) / 16777215.0;
+}
+
+static float2 card_hash2(int2 p) { return float2(card_hash(p), card_hash(p + int2(71, 113))); }
+
+static float card_noise(float2 p) {
+    float2 f = floor(p), t = p - f;
+    int2 i = int2(f);
+    t = t * t * (3.0 - 2.0 * t);
+    return mix(mix(card_hash(i), card_hash(i + int2(1, 0)), t.x), mix(card_hash(i + int2(0, 1)), card_hash(i + int2(1, 1)), t.x), t.y);
+}
+
+// How `card_noise` leans across and up.
+static float2 card_slope(float2 p) {
+    const float e = 0.08;
+    return float2(card_noise(p + float2(e, 0.0)) - card_noise(p - float2(e, 0.0)), card_noise(p + float2(0.0, e)) - card_noise(p - float2(0.0, e))) / (2.0 * e);
+}
+
+// Crumpled: flat facets with creases between, which way each leans, and a number of its own.
+static float3 card_facet(float2 p) {
+    int2 i = int2(floor(p));
+    float near = 9.0;
+    int2 who = i;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        int2 c = i + int2(x, y);
+        float d = distance(p, float2(c) + 0.12 + 0.76 * card_hash2(c));
+        if (d < near) { near = d; who = c; }
+    }
+    return float3(card_hash2(who + int2(5, 9)) * 2.0 - 1.0, card_hash(who + int2(31, 7)));
+}
+
+// ── light
+
+// What is seen in a mirror that is `rough`, looking along `r`.
+static float3 card_mirrored(constant CardScene &s, float3 r, float rough) {
+    float3 sum = s.room.x * mix(float3(0.35, 0.36, 0.42), float3(1.0, 1.02, 1.1), smoothstep(-0.7, 0.9, r.y));
+    for (int i = 0; i < 4; i++) {
+        float3 w = s.lamps[i].way.xyz;
+        float d = dot(r, w);
+        if (d < 0.05) continue;
+        float3 across = normalize(cross(float3(0.0, 1.0, 0.0), w)), up = cross(w, across);
+        float2 p = abs(float2(dot(r, across), dot(r, up)) / d), size = float2(s.lamps[i].way.w, s.lamps[i].light.w);
+        float soft = 0.025 + rough * 1.1;
+        float2 in = 1.0 - smoothstep(size - soft, size + soft, p);
+        // A blurred lamp is spread over more, so it is dimmer.
+        float thin = (size.x / (size.x + soft * 0.55)) * (size.y / (size.y + soft * 0.55));
+        sum += s.lamps[i].light.xyz * in.x * in.y * thin;
+    }
+    return sum;
+}
+
+// The light on something dull that faces `n`.
+static float3 card_falls(constant CardScene &s, float3 n) {
+    float3 sum = float3(0.55, 0.56, 0.60);
+    for (int i = 0; i < 4; i++) sum += s.lamps[i].light.xyz * s.lamps[i].way.w * s.lamps[i].light.w * saturate(dot(n, s.lamps[i].way.xyz)) * 1.1;
+    return sum * s.room.y;
+}
+
+// Every colour in turn, as `t` goes from one whole number to the next, evenly bright.
+static float3 card_spectrum(float t) {
+    float3 c = 0.5 + 0.5 * cos(6.2831853 * (t + float3(0.0, 0.33, 0.67)));
+    return c * c * 1.5;
+}
+
+static float card_fresnel(float c) { float k = 1.0 - saturate(c); return k * k * k * k * k; }
+
+// ── the card
+
+// How far inside a card with round corners, in centimetres.
+static float card_inside(float2 uv, float2 size, float round) {
+    float2 d = abs((uv - 0.5) * size) - size * 0.5 + round;
+    return round - length(max(d, 0.0)) - min(max(d.x, d.y), 0.0);
+}
+
+// Foil that breaks up light. `at` is a place on the card in centimetres and `v` the way to the eye as the
+// card has it, so it all moves as the card is tilted.
+static float3 card_broken(constant CardScene &s, int foil, float2 at, float3 v, float3 shiny, float3 tint) {
+    float bright = dot(shiny, float3(0.333));
+    if (foil <= 0) {
+        float brush = card_noise(float2(at.x * 0.6, at.y * 34.0));
+        float band = pow(0.5 + 0.5 * sin(at.y * 0.55 + v.y * 7.0 + v.x * 3.0), 6.0);
+        return tint * (0.45 + 0.35 * brush + band * 0.75) * (0.55 + 0.45 * bright);
+    }
+    if (foil == 1) {
+        float d = dot(at, float2(0.64, 0.42));
+        float line = 0.72 + 0.28 * sin(d * 26.0);
+        float sweep = pow(0.5 + 0.5 * cos(d * 0.62 + v.x * 6.5 + v.y * 4.0), 3.0);
+        return (tint * 0.62 + card_spectrum(d * 0.16 + v.x * 1.5 + v.y * 0.9) * (0.16 + 0.75 * sweep) * line * s.room.z) * (0.72 + 0.4 * bright);
+    }
+    if (foil == 2) {
+        float3 a = card_facet(at * 1.15), b = card_facet(at * 2.7 + 9.0);
+        float flash = pow(saturate(1.0 - abs(dot(a.xy, float2(0.8, 0.6)) + v.x * 2.4 + v.y * 1.5)), 5.0);
+        float small = pow(saturate(1.0 - abs(dot(b.xy, float2(-0.6, 0.8)) + v.x * 2.0 - v.y * 2.2)), 8.0);
+        return (tint * (0.42 + 0.30 * a.z) + card_spectrum(a.z + v.x * 1.7 + v.y) * (0.14 + flash * 1.1) * s.room.z + card_spectrum(b.z - v.y * 1.3) * small * 0.9) * (0.75 + 0.35 * bright);
+    }
+    // From the middle of the card, a third of the way down, where a head is.
+    float2 from = at - s.paper.xy * float2(0.5, 0.3522727);
+    float turn = atan2(from.y, from.x), out = length(from);
+    float ray = pow(0.5 + 0.5 * cos(turn * 18.0 + v.x * 9.0 - v.y * 5.0), 2.5);
+    float ring = 0.75 + 0.25 * cos(out * 9.0 - v.y * 12.0);
+    int2 cell = int2(floor(at * 9.0));
+    float2 spot = fract(at * 9.0) - 0.2 - 0.6 * card_hash2(cell);
+    float2 way = card_hash2(cell + int2(3, 41)) * 2.0 - 1.0;
+    float glint = smoothstep(0.16, 0.03, length(spot)) * pow(saturate(1.0 - length(way * 0.55 + v.xy * 1.3)), 7.0);
+    float3 gold = mix(tint, float3(1.0, 0.73, 0.26), 0.55);
+    return (gold * (0.45 + 0.6 * ray * ring) + card_spectrum(out * 0.17 + turn / 3.14159265 + v.x * 1.3 + v.y * 0.8) * (0.22 + 0.55 * ray) * ring * s.room.z) * (0.8 + 0.35 * bright) + glint * 7.0;
+}
+
+// One dot of a card. `where` and `out` are the point's place and way out, `part` 0 for its face, 1 for its
+// back and 2 for its edge; `foil` is which foil it has and `coat` how much more lacquer than a plain card.
+// `slice` is its face's place in `faces`, or its back's; a face's figure is `figures` after it.
+static float3 card_shaded(constant CardScene &s, float3 where, float3 out, float2 uv, int part, int foil, float coat, texture2d_array<float> faces, int slice, int figures, sampler even, thread float &covers) {
+    float3 v = normalize(float3(0.0, 0.0, s.room.w) - where), n = normalize(out);
+    if (part == 2) { covers = 1.0; return card_falls(s, n) * float3(0.50, 0.49, 0.47); }
+    float in = card_inside(uv, s.paper.xy, s.paper.z);
+    covers = saturate(in / max(fwidth(in), 1e-4) + 0.5);
+
+    // The card's own right and down, from how its print runs across the picture.
+    float3 dx = dfdx(where), dy = dfdy(where);
+    float2 ux = dfdx(uv), uy = dfdy(uv);
+    float turn = ux.x * uy.y - ux.y * uy.x;
+    float3 right = normalize((dx * uy.y - dy * ux.y) * sign(turn) + 1e-9), down = normalize((dy * ux.x - dx * uy.x) * sign(turn) + 1e-9);
+    float3 to = float3(dot(v, right), dot(v, down), max(dot(v, n), 0.12));
+    float2 at = uv * s.paper.xy;
+    float3 r = reflect(-v, normalize(n + float3(card_slope(at * 1.1) * 0.006, 0.0)));
+
+    float4 ink = faces.sample(even, uv, slice);
+    float metal = ink.a;
+    float3 colour = ink.rgb;
+    if (part == 0) {
+        // The figure stands in front of its ground, so it slides over it, and throws a shadow on it.
+        float rim = s.window.x * s.paper.x;
+        float room = min(min(at.x, s.paper.x - at.x) - rim, min(at.y - rim, s.window.y * s.paper.y - at.y));
+        float seen = saturate(room / max(fwidth(room), 1e-4) + 0.5);
+        float2 slide = to.xy / to.z * s.window.z * float2(1.0, s.paper.x / s.paper.y);
+        float shade = faces.sample(even, uv - slide * 0.6 + float2(-0.020, -0.012), slice + figures, level(4.0)).a * seen;
+        float4 figure = faces.sample(even, uv - slide, slice + figures);
+        float stood = figure.a * seen;
+        colour *= 1.0 - 0.42 * shade * (1.0 - stood);
+        colour = mix(colour, figure.rgb, stood);
+        metal *= 1.0 - stood;
+    }
+    float3 shiny = card_mirrored(s, r, 0.16);
+    float3 plain = colour * card_falls(s, n);
+    float3 foiled = card_broken(s, foil, at, to, shiny, colour) + shiny * colour * 0.40;
+    float3 c = mix(plain, foiled, metal);
+    // Lacquer over it all.
+    return c + card_mirrored(s, r, 0.05) * (0.030 + coat + 0.55 * card_fresnel(to.z));
+}
+"#

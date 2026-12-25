@@ -4,13 +4,16 @@ namespace stories
 // comes to underneath.
 
 @derive(Copy)
-enum Msg { Open { story: u64 }, Next, Back, Straighten, Quit }
+enum Msg { Open { story: u64 }, Next, Back, Straighten, Turn { to: f32 }, Play, Quit }
 
 struct Book {
     stories: Vec<easel.Story>
-    /// What each comes to, said once: it does not change.
+    /// What each comes to, said once for as long as it does not change.
     facts: Vec<str>
     open: u64
+    /// The open story's dial has moved since its solid was made; and whether it is turning itself up.
+    moved: bool = false
+    playing: bool = false
     look: easel.Look = easel.Look {}
     picture: ui.ImageId = ui.ImageId.none()
     size: ui.Size
@@ -25,6 +28,8 @@ const FACTS: f32 = 44.0
 /// Degrees a point's drag turns it, and how much nearer a point's scroll brings it.
 const TURNS: f64 = 0.4
 const NEARS: f64 = 0.004
+/// How far a dial that is turning itself up goes between one picture and the next.
+const PLAYS: f64 = 0.006
 
 /// The room the picture has.
 fn Book.stage(b: Book) -> ui.Size { ui.Size { w: std.num.max(b.size.w - LIST, 1.0), h: std.num.max(b.size.h - FACTS, 1.0) } }
@@ -32,6 +37,32 @@ fn Book.stage(b: Book) -> ui.Size { ui.Size { w: std.num.max(b.size.w - LIST, 1.
 fn Book.turn_to(mut b: Book, story: u64) {
     b.open = story
     b.look = easel.Look {}
+    b.playing = false
+    b.stale = true
+}
+
+/// Where the open story's dial is, if it has one.
+fn Book.dial(b: Book) -> Option<f64> {
+    if b.stories[b.open].dial is .Some(d) { return .Some(d.at) }
+    .None
+}
+
+fn Book.dial_to(mut b: Book, to: f64) {
+    if b.stories[b.open].dial is .Some(d) {
+        let label: str = d.label.clone()
+        b.stories[b.open].dial = .Some(easel.Dial { label: move label, at: std.f64.clamp(to, 0.0, 1.0) })
+        b.moved = true
+    }
+}
+
+/// The open story's solid made again, where its dial now is.
+fn Book.remade(mut b: Book, remake: |str, f64| -> solids.Solid) {
+    b.moved = false
+    let .Some(at) = b.dial() else { return }
+    let s: solids.Solid = remake(b.stories[b.open].name, at)
+    if s.at.len() == 0 { return }
+    b.stories[b.open].solid = move s
+    b.facts[b.open] = b.stories[b.open].facts()
     b.stale = true
 }
 
@@ -53,7 +84,13 @@ impl ui.App<Msg> for Book {
             }
             v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.image("picture", b.stage(), b.picture)
-                v.text("facts", b.facts[b.open], ink)
+                v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: FACTS }, gap: 12.0 }) { mut v =>
+                    v.text("facts", b.facts[b.open], ink)
+                    if b.stories[b.open].dial is .Some(d) {
+                        ui.kit.button(mut v, "play", if b.playing { "Stop" } else { "Play" }, ui.kit.ButtonStyle { size: .Sm }, .Dark, .Play)
+                        ui.kit.slider(mut v, "dial", d.label, d.at.to_f32(), ui.kit.SliderSpec { step: 0.01, width: 220.0 }, .Dark, |to| .Turn { to })
+                    }
+                }
             }
         }
     }
@@ -66,6 +103,12 @@ impl ui.App<Msg> for Book {
             .Next => b.turn_to((b.open + 1) % many)
             .Back => b.turn_to((b.open + many - 1) % many)
             .Straighten => b.turn_to(b.open)
+            .Turn { to } => { b.playing = false; b.dial_to(to.to_f64()) }
+            .Play => {
+                b.playing = !b.playing && b.dial() is .Some(_)
+                // From the start again, once it has got to the end.
+                if b.playing && b.dial() is .Some(at) && at >= 1.0 { b.dial_to(0.0) }
+            }
         }
     }
 }
@@ -75,6 +118,12 @@ fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 /// Show a book of `stories`, which `args` say how: nothing for a window; `list`, for their names;
 /// `<name> <file.png>`, for one of them; `all <folder>`, for every one. Only the first opens a window.
 pub fn told(title: str, move stories: Vec<easel.Story>, args: Vec<str>) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
+    told_dialled(title, move stories, args, |_, _| solids.Solid.empty())
+}
+
+/// `told`, for stories with dials: `remake` makes the named one again with its dial at so much. A
+/// picture of one can be asked for at any of it: `<name> <file.png> <0 to 1>`.
+pub fn told_dialled(title: str, move stories: Vec<easel.Story>, args: Vec<str>, remake: |str, f64| -> solids.Solid) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
     if stories.len() == 0 { say("there are no stories"); return 2 }
     let said: Vec<str> = []
     for i in 0..stories.len() {
@@ -82,17 +131,23 @@ pub fn told(title: str, move stories: Vec<easel.Story>, args: Vec<str>) -> u8 ne
         said.push(stories[i].facts())
     }
     let book: Book = Book { stories: move stories, facts: move said, open: 0, size: WINDOW }
-    if args.len() == 0 { return book.windowed(title) }
+    if args.len() == 0 { return book.windowed(title, remake) }
     if args.len() == 1 && args[0] == "list" {
         for i in 0..book.stories.len() { say("${book.stories[i].file()}   ${book.facts[i]}") }
         return 0
     }
-    if args.len() != 2 { say("usage: [list | <name> <file.png> | all <folder>]"); return 2 }
+    let dialled: Option<f64> = if args.len() == 3 { try { .Some(std.num.parse_f64(args[2])?) } catch { std.Malformed { .. } => .None } } else { .None }
+    if args.len() != 2 && dialled is .None { say("usage: [list | <name> <file.png> [<dial, 0 to 1>] | all <folder>]"); return 2 }
     let taken: u64 = 0
     for i in 0..book.stories.len() {
         let name: str = book.stories[i].file()
         if args[0] != "all" && args[0] != name { continue }
         book.turn_to(i)
+        if dialled is .Some(at) {
+            if book.dial() is .None { say("$name has no dial"); return 2 }
+            book.dial_to(at)
+            book.remade(remake)
+        }
         let shot: bool = if args[0] == "all" { book.shot(title, "${args[1]}/$name.png") } else { book.shot(title, args[1]) }
         if !shot { say("could not write the picture of $name to ${args[1]}"); return 1 }
         taken += 1
@@ -106,7 +161,7 @@ fn Book.painted(mut b: Book, mut sh: ui.Window) needs { ui.WindowHost } {
     let pixels: ui.PixelSize = sh.pixel_size()
     let scale: f32 = if pixels.w == 0 || b.size.w <= 0.0 { 2.0 } else { pixels.w.to_f32() / b.size.w }
     let room: ui.Size = b.stage()
-    let p: easel.Picture = easel.drawn(b.stories[b.open].solid, b.look, std.num.max((room.w * scale).round().to_u64(), 1), std.num.max((room.h * scale).round().to_u64(), 1))
+    let p: easel.Picture = easel.drawn_in(b.stories[b.open].tints, b.stories[b.open].solid, b.look, std.num.max((room.w * scale).round().to_u64(), 1), std.num.max((room.h * scale).round().to_u64(), 1))
     b.picture = sh.replace_image(b.picture, p.pixels, p.wide, p.high)
     b.stale = false
 }
@@ -126,7 +181,7 @@ fn Book.shot(mut b: Book, title: str, path: str) -> bool needs { ui.WindowHost }
     sh.screenshot(path)
 }
 
-fn Book.windowed(mut b: Book, title: str) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
+fn Book.windowed(mut b: Book, title: str, remake: |str, f64| -> solids.Solid) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
     let sh = ui.Window.open(WINDOW.w, WINDOW.h, title, ui.tokens.Theme.Dark, .Standard {})
     if !sh.is_open() { say("no window"); return 2 }
     defer sh.close()
@@ -140,12 +195,17 @@ fn Book.windowed(mut b: Book, title: str) -> u8 needs { std.sys.Stdio, ui.Window
     loop {
         let view: ui.Size = scene.vp()
         if view.w != b.size.w || view.h != b.size.h { b.size = view; b.stale = true }
+        if b.playing && b.dial() is .Some(at) {
+            b.dial_to(at + PLAYS)
+            if at + PLAYS >= 1.0 { b.playing = false }
+        }
+        if b.moved { b.remade(remake) }
         if b.stale { b.painted(mut sh); scene.invalidate() }
         let kind = scene.step_host(b, mut sh)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
         for i in 0u64..32 { into[i] = silent }
-        if !sh.poll_inputs(250, mut into, mut scene, mut b, ui.OutlineText {}) { break }
+        if !sh.poll_inputs(if b.playing { 1 } else { 250 }, mut into, mut scene, mut b, ui.OutlineText {}) { break }
         for i in 0u64..32 {
             // Sixteenths of a point: where the pointer is, or how far it scrolled.
             let (x, y) = (into[i].a.to_f64() / 16.0, into[i].b.to_f64() / 16.0)

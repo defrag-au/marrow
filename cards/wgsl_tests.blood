@@ -1,0 +1,11 @@
+namespace cards
+
+test "the browser's shader has everything the Mac's has" {
+    for name in ["card_hash", "card_hash2", "card_noise", "card_slope", "card_facet", "card_mirrored", "card_falls", "card_spectrum", "card_fresnel", "card_inside", "card_broken", "card_shaded"] {
+        assert METAL.contains(" $name(")
+        assert WGSL.contains("fn $name(")
+    }
+    // And no function that the list above has missed.
+    assert METAL.split("\nstatic ").len() == WGSL.split("\nfn ").len()
+    assert WGSL.contains("array<CardLamp, $LAMPS>")
+}

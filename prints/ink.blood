@@ -1,0 +1,254 @@
+namespace prints
+
+// Paper to print on, and what is printed with. A dot is its colour as a screen has it, and how much foil
+// shows through it: none is plain ink, all of it is bare metal tinted by the ink. A shade is its red, green
+// and blue, each up to 255. Places are in dots, across from the left and down from the top.
+
+pub struct Paper {
+    pub wide: u64
+    pub high: u64
+    /// Red, green, blue and foil, a byte each.
+    pub dots: Vec<u8>
+}
+
+/// Bare: black, with no foil.
+pub fn Paper.new(wide: u64, high: u64) -> Paper { Paper { wide, high, dots: Vec.zeroed_u8(wide * high * 4) } }
+
+/// Part covers one dot.
+fn Paper.dab(mut p: Paper, x: u64, y: u64, c: [f32; 3], foil: f32, much: f32) {
+    if much <= 0.0 { return }
+    let k: u64 = (y * p.wide + x) * 4
+    let a: f32 = std.num.min(much, 1.0)
+    let ink: [f32; 4] = [c[0], c[1], c[2], foil * 255.0]
+    for i in 0..4u64 {
+        let was: f32 = p.dots[k + i].to_f32()
+        p.dots[k + i] = std.num.clamp(was + (ink[i] - was) * a + 0.5, 0.0, 255.0).to_u8()
+    }
+}
+
+@derive(Copy)
+pub struct Box { pub x: f32, pub y: f32, pub wide: f32, pub high: f32 }
+
+pub fn mixed(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+
+/// How light a shade is, 0 to 1.
+pub fn light(c: [f32; 3]) -> f32 { (c[0] * 0.30 + c[1] * 0.59 + c[2] * 0.11) / 255.0 }
+
+/// How much of a colour a shade is, up to 255: nought for a grey.
+pub fn vivid(c: [f32; 3]) -> f32 { std.num.max(std.num.max(c[0], c[1]), c[2]) - std.num.min(std.num.min(c[0], c[1]), c[2]) }
+
+/// A shade fit to print a large area in: the same colour, but never too pale or too dark to be one.
+pub fn strong(c: [f32; 3]) -> [f32; 3] {
+    let least: f32 = std.num.min(std.num.min(c[0], c[1]), c[2])
+    // A grey has no colour to make more of.
+    if vivid(c) < 14.0 { return [120.0, 128.0, 150.0] }
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        let pure: f32 = (c[i] - least) / vivid(c)
+        out[i] = std.num.clamp(c[i] * 0.45 + (40.0 + pure * 205.0) * 0.55, 0.0, 255.0)
+    }
+    out
+}
+
+/// How far a dot is outside a box with round corners; less than nought is in it.
+fn outside(b: Box, round: f32, x: f32, y: f32) -> f32 {
+    let dx: f32 = std.f32.abs(x - b.x - b.wide * 0.5) - b.wide * 0.5 + round
+    let dy: f32 = std.f32.abs(y - b.y - b.high * 0.5) - b.high * 0.5 + round
+    let (ox, oy) = (std.num.max(dx, 0.0), std.num.max(dy, 0.0))
+    (ox * ox + oy * oy).sqrt() + std.num.min(std.num.max(dx, dy), 0.0) - round
+}
+
+/// Fills a box, from one shade at its top to another at its foot. What is off the paper is left out.
+pub fn Paper.fill(mut p: Paper, b: Box, round: f32, top: [f32; 3], foot: [f32; 3], foil: f32, much: f32) {
+    if b.x + b.wide <= 0.0 || b.y + b.high <= 0.0 { return }
+    let (x0, x1) = (std.num.max(b.x - 1.0, 0.0).to_u64(), std.num.min((b.x + b.wide + 2.0).to_u64(), p.wide))
+    let (y0, y1) = (std.num.max(b.y - 1.0, 0.0).to_u64(), std.num.min((b.y + b.high + 2.0).to_u64(), p.high))
+    for y in y0..y1 {
+        let c: [f32; 3] = mixed(top, foot, std.num.clamp((y.to_f32() - b.y) / b.high, 0.0, 1.0))
+        for x in x0..x1 {
+            p.dab(x, y, c, foil, std.num.clamp(0.5 - outside(b, round, x.to_f32() + 0.5, y.to_f32() + 0.5), 0.0, 1.0) * much)
+        }
+    }
+}
+
+/// A rim all round, with a dark line inside it.
+pub fn Paper.frame(mut p: Paper, thick: f32, c: [f32; 3], foil: f32) {
+    let (w, h) = (p.wide.to_f32(), p.high.to_f32())
+    for (by, shade, metal) in [(thick, INK, 0.0f32), (thick - 4.0, c, foil)] {
+        for b in [Box { x: 0.0, y: 0.0, wide: w, high: by }, Box { x: 0.0, y: h - by, wide: w, high: by }, Box { x: 0.0, y: by, wide: by, high: h - by * 2.0 }, Box { x: w - by, y: by, wide: by, high: h - by * 2.0 }] {
+            p.fill(b, 0.0, shade, shade, metal, 1.0)
+        }
+    }
+}
+
+/// `many` rays out from a point over the whole paper.
+pub fn Paper.rays(mut p: Paper, x: f32, y: f32, many: f64, c: [f32; 3], much: f32, foil: f32) {
+    for j in 0..p.high { for i in 0..p.wide {
+        let (dx, dy) = (i.to_f64() - x.to_f64(), j.to_f64() - y.to_f64())
+        let turn: f64 = std.f64.atan2(dy, dx) / (std.f64.PI * 2.0) * many
+        let part: f64 = turn - std.f64.floor(turn)
+        // As sharp as a dot, however far out.
+        let far: f64 = std.f64.hypot(dx, dy) * std.f64.PI * 2.0 / many
+        let in_it: f64 = std.num.clamp((0.25 - std.f64.abs(part - 0.5)) * far + 0.5, 0.0, 1.0)
+        p.dab(i, j, c, foil, in_it.to_f32() * much)
+    } }
+}
+
+/// A square picture, red, green and blue, its last byte saying how much each dot covers.
+pub struct Cutout { pub side: u64, pub dots: Vec<u8> }
+
+/// The dot of a cut-out at a place in it, blended between the four round it: colour, already as strong as
+/// it covers, and how much it covers.
+fn Cutout.at(c: Cutout, x: f32, y: f32) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let last: f32 = c.side.to_f32() - 1.001
+    if x < 0.0 || y < 0.0 || x > c.side.to_f32() || y > c.side.to_f32() { return out }
+    let (px, py) = (std.num.clamp(x - 0.5, 0.0, last), std.num.clamp(y - 0.5, 0.0, last))
+    let (i, j) = (px.to_u64(), py.to_u64())
+    let (u, v) = (px - i.to_f32(), py - j.to_f32())
+    for n in 0..4u64 {
+        let share: f32 = (if n % 2 == 1 { u } else { 1.0 - u }) * (if n / 2 == 1 { v } else { 1.0 - v })
+        let k: u64 = ((j + n / 2) * c.side + i + n % 2) * 4
+        let a: f32 = c.dots[k + 3].to_f32() / 255.0 * share
+        for m in 0..3u64 { out[m] += c.dots[k + m].to_f32() * a }
+        out[3] += a
+    }
+    out
+}
+
+/// Prints a cut-out over a box as wide as it is high. `tint` paints the whole of it one shade, by how light
+/// it is, if given.
+pub fn Paper.paste(mut p: Paper, c: Cutout, b: Box, foil: f32, tint: Option<[f32; 3]>) requires c.side > 1 && b.wide > 0.0 {
+    let k: f32 = c.side.to_f32() / b.wide
+    for y in std.num.max(b.y, 0.0).to_u64()..std.num.min(std.num.max(b.y + b.high, 0.0).to_u64(), p.high) {
+        for x in std.num.max(b.x, 0.0).to_u64()..std.num.min(std.num.max(b.x + b.wide, 0.0).to_u64(), p.wide) {
+            let s: [f32; 4] = c.at((x.to_f32() + 0.5 - b.x) * k, (y.to_f32() + 0.5 - b.y) * k)
+            if s[3] < 0.004 { continue }
+            let own: [f32; 3] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]
+            if tint is .Some(t) { own = mixed([0.0, 0.0, 0.0], t, light(own)) }
+            p.dab(x, y, own, foil, s[3])
+        }
+    }
+}
+
+/// How much of each dot of a line of text is covered, in a box of its own.
+struct Stamp { wide: u64, high: u64, much: Vec<f32> }
+
+/// Where a line of text goes against the place it is given.
+@derive(Copy, Eq)
+pub enum Side { Start, Middle, End }
+
+/// A font to write with, measured by its capitals.
+pub struct Hand { font: Font, cap: f32 }
+
+pub fn Hand.of(move font: Font) -> Hand {
+    let (edges, _) = font.line("H")
+    let cap: f32 = 0.0
+    for e in edges { cap = std.num.max(cap, std.num.max(e.from.1, e.to.1)) }
+    Hand { font: move font, cap: std.num.max(cap, 0.01) }
+}
+
+/// The two a card is printed with: one for its name, and one for everything small.
+pub struct Hands { pub loud: Hand, pub plain: Hand }
+
+/// How wide a line is with capitals `cap` high.
+pub fn Hand.long(h: Hand, words: str, cap: f32) -> f32 {
+    let (_, pen) = h.font.line(words)
+    pen * cap / h.cap
+}
+
+/// How many times finer than the dots a letter is measured, up and down.
+const FINER: u64 = 5
+
+/// A line of text covered `cap` high, with `room` round it.
+fn Hand.stamp(h: Hand, words: str, cap: f32, room: f32) -> Stamp {
+    let (edges, pen) = h.font.line(words)
+    let k: f32 = cap / h.cap
+    let below: f32 = cap * 0.4 + room
+    let (wide, high) = ((pen * k + room * 2.0).to_u64() + 2, (cap * 1.45 + below + room).to_u64() + 2)
+    let much: Vec<f32> = [0.0 for _ in 0..wide * high]
+    let foot: f32 = high.to_f32() - below
+    for row in 0..high * FINER {
+        let y: f32 = (row.to_f32() + 0.5) / FINER.to_f32()
+        let cuts: Vec<(f32, i32)> = []
+        for e in edges {
+            let (y0, y1) = (foot - e.from.1 * k, foot - e.to.1 * k)
+            if (y0 <= y) == (y1 <= y) { continue }
+            let x: f32 = room + (e.from.0 + (e.to.0 - e.from.0) * (y - y0) / (y1 - y0)) * k
+            cuts.push((x, if y1 > y0 { 1i32 } else { -1i32 }))
+        }
+        cuts.sort_by { (a: (f32, i32), b: (f32, i32)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let wound: i32 = 0
+        for n in 0..cuts.len() {
+            wound += cuts[n].1
+            if wound == 0 || n + 1 >= cuts.len() { continue }
+            let (from, to) = (std.num.max(cuts[n].0, 0.0), std.num.min(cuts[n + 1].0, wide.to_f32() - 0.01))
+            if to <= from { continue }
+            for x in from.to_u64()..=to.to_u64() {
+                let part: f32 = std.num.min(to, x.to_f32() + 1.0) - std.num.max(from, x.to_f32())
+                if part > 0.0 { much[row / FINER * wide + x] += part / FINER.to_f32() }
+            }
+        }
+    }
+    Stamp { wide, high, much: move much }
+}
+
+/// The same with its edge moved out by `by` all round.
+fn Stamp.grown(s: Stamp, by: f32) -> Stamp {
+    let out: Vec<f32> = s.much.clone()
+    for ring in 1..=2u64 { for n in 0..28u64 {
+        let (sin, cos) = std.f64.sin_cos(n.to_f64() / 28.0 * std.f64.PI * 2.0)
+        let far: f64 = by.to_f64() * ring.to_f64() / 2.0
+        let (dx, dy) = ((cos * far).round().to_i64(), (sin * far).round().to_i64())
+        for y in 0..s.high {
+            let from: i64 = y.to_i64() + dy
+            if from < 0 || from >= s.high.to_i64() { continue }
+            for x in 0..s.wide {
+                let at: i64 = x.to_i64() + dx
+                if at < 0 || at >= s.wide.to_i64() { continue }
+                let m: f32 = s.much[from.to_u64() * s.wide + at.to_u64()]
+                if m > out[y * s.wide + x] { out[y * s.wide + x] = m }
+            }
+        }
+    } }
+    Stamp { wide: s.wide, high: s.high, much: move out }
+}
+
+fn Paper.press(mut p: Paper, s: Stamp, left: f32, top: f32, c: [f32; 3], foil: f32) {
+    let (x0, y0) = (left.round().to_i64(), top.round().to_i64())
+    for y in 0..s.high { for x in 0..s.wide {
+        let (px, py) = (x0 + x.to_i64(), y0 + y.to_i64())
+        if px < 0 || py < 0 || px >= p.wide.to_i64() || py >= p.high.to_i64() { continue }
+        p.dab(px.to_u64(), py.to_u64(), c, foil, s.much[y * s.wide + x])
+    } }
+}
+
+/// How a line of text is set.
+@derive(Copy)
+pub struct Setting {
+    /// How high its capitals are.
+    pub cap: f32
+    /// The widest it may be. A longer line is set smaller.
+    pub most: f32
+    pub side: Side = .Start
+    pub ink: [f32; 3]
+    pub foil: f32 = 0.0
+    /// An edge of another shade round it, this thick, and how far that falls below it.
+    pub edge: Option<([f32; 3], f32, f32)> = .None
+}
+
+/// Sets a line with its foot at `y`. How high its capitals came out.
+pub fn Paper.write(mut p: Paper, h: Hand, words: str, x: f32, y: f32, s: Setting) -> f32 {
+    let cap: f32 = s.cap * std.num.min(1.0, s.most / std.num.max(h.long(words, s.cap), 1.0))
+    let long: f32 = h.long(words, cap)
+    let left: f32 = match s.side { .Start => x, .Middle => x - long * 0.5, .End => x - long }
+    let room: f32 = if s.edge is .Some((_, thick, _)) { thick + 2.0 } else { 1.0 }
+    let stamp: Stamp = h.stamp(words, cap, room)
+    let top: f32 = y - (stamp.high.to_f32() - (cap * 0.4 + room))
+    if s.edge is .Some((shade, thick, falls)) {
+        let fat: Stamp = stamp.grown(thick)
+        for n in 0..=falls.to_u64() { p.press(fat, left - room, top + n.to_f32(), shade, 0.0) }
+    }
+    p.press(stamp, left - room, top, s.ink, s.foil)
+    cap
+}

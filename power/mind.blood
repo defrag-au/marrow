@@ -1,0 +1,131 @@
+namespace power
+
+// The grid's mind: which loads are switched in, and why. A state machine as an enum and one
+// function that changes nothing, so a test can visit every state it can reach.
+//
+// Loads are numbered from 0, the most important. The first `on` of them are switched in, and load 0
+// is never cut.
+
+/// How much to spare, and for how many seconds, before a load is cut or comes back. What stops a
+/// gusting supply from flickering the lamps.
+@derive(Copy, Eq, std.Json)
+pub struct Hysteresis {
+    /// The share of what is drawn that must be left over to count as comfortable.
+    pub margin: f32 = 0.1
+    /// How long the margin must hold before a cut load comes back, or a strained grid is steady.
+    pub hold: u32 = 30
+    /// Between one load coming back and the next.
+    pub restore_gap: u32 = 4
+    /// A load that would be served less than this share of what it draws is cut.
+    pub shed_below: f32 = 0.5
+}
+
+/// Each state carries only what it needs, so there is no steady grid with a load cut.
+@derive(Copy, Eq, Hash, std.Json)
+pub enum Mind {
+    /// Everything in, with the margin to spare and nothing drawn from the stores.
+    Steady
+    /// Everything in, but from the stores, within the margin or part-served.
+    Strained { calm: u32 }
+    /// The lowest loads cut.
+    Shedding { on: u64, calm: u32 }
+    /// Nothing in but load 0.
+    Dark { calm: u32 }
+    /// Loads coming back one at a time, `gap` seconds since the last.
+    Restoring { on: u64, gap: u32 }
+}
+
+/// How many of `loads` are switched in.
+pub fn Mind.on(m: Mind, loads: u64) -> u64 {
+    match m {
+        .Steady => loads
+        .Strained { .. } => loads
+        .Shedding { on, .. } => on
+        .Dark { .. } => 1
+        .Restoring { on, .. } => on
+    }
+}
+
+/// What the mind reads each second.
+pub struct Reading {
+    /// What the sources make and the stores could add.
+    pub available: f32
+    /// How much of it the stores would give.
+    pub from_store: f32
+    /// What each load would draw, fully served.
+    pub demand: Vec<f32>
+    /// How much of each would be served, 0 to 1, as the loads are switched now.
+    pub served: Vec<f32>
+}
+
+/// Whether the first `on` loads would be served with the margin to spare.
+pub fn Reading.fits(r: Reading, h: Hysteresis, on: u64) -> bool {
+    let want: f32 = 0.0
+    for i in 0..on { want += r.demand[i] }
+    r.available - want >= h.margin * want
+}
+
+/// The loads still in after cutting the highest that is starved and every load below it. Looked for
+/// from the top, because a load that draws nothing counts as served and must not hide a starved one
+/// above it.
+priv fn Reading.kept(r: Reading, h: Hysteresis, on: u64) -> u64 {
+    for i in 1..on {
+        if r.served[i] < h.shed_below { return i }
+    }
+    on
+}
+
+/// The mind a second later.
+pub fn Mind.told(m: Mind, h: Hysteresis, r: Reading) -> Mind {
+    let loads = r.demand.len()
+    let on = m.on(loads)
+    // Whatever it was doing, a starved load is cut first.
+    let kept = r.kept(h, on)
+    if kept < on { return if kept == 1 { .Dark { calm: 0 } } else { .Shedding { on: kept, calm: 0 } } }
+    let at_ease = r.fits(h, on) && r.from_store <= 0.0
+    let next_fits = on < loads && r.fits(h, on + 1)
+    match m {
+        .Steady => if at_ease { .Steady } else { .Strained { calm: 0 } }
+        .Strained { calm } => {
+            if !at_ease { return .Strained { calm: 0 } }
+            if calm + 1 >= h.hold { .Steady } else { .Strained { calm: calm + 1 } }
+        }
+        .Shedding { calm, .. } => {
+            if !next_fits { return .Shedding { on, calm: 0 } }
+            if calm + 1 >= h.hold { restored(on, loads) } else { .Shedding { on, calm: calm + 1 } }
+        }
+        .Dark { calm } => {
+            if !next_fits { return .Dark { calm: 0 } }
+            if calm + 1 >= h.hold { restored(on, loads) } else { .Dark { calm: calm + 1 } }
+        }
+        .Restoring { gap, .. } => {
+            if !next_fits { return .Shedding { on, calm: 0 } }
+            if gap + 1 >= h.restore_gap { restored(on, loads) } else { .Restoring { on, gap: gap + 1 } }
+        }
+    }
+}
+
+/// One more load in.
+priv fn restored(on: u64, loads: u64) -> Mind {
+    if on + 1 == loads { .Steady } else { .Restoring { on: on + 1, gap: 0 } }
+}
+
+/// Something the grid did, for a client to react to. Loads by number.
+@derive(Copy, Eq)
+pub enum Event {
+    Shed(u64)
+    Restored(u64)
+    /// Everything but load 0 is cut.
+    Dark
+}
+
+/// What happened between one second and the next, lowest load first.
+pub fn events(before: Mind, after: Mind, loads: u64) -> Vec<Event> {
+    let was = before.on(loads)
+    let now = after.on(loads)
+    let out: Vec<Event> = []
+    for i in now..was { out.push(.Shed(was - 1 - (i - now))) }
+    if now < was && now == 1 { out.push(.Dark) }
+    for i in was..now { out.push(.Restored(i)) }
+    out
+}

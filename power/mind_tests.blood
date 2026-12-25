@@ -1,0 +1,116 @@
+namespace power.mind_tests
+
+// Every state the mind can reach with five loads, under every supply and draw below, and the laws
+// that hold in each of them.
+
+const LOADS: u64 = 5
+
+const DRAWS: [[f32; 5]; 4] = [
+    [1.0, 1.0, 1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0, 0.0, 0.0],
+    [0.5, 3.0, 0.25, 0.0, 2.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+]
+
+/// A second's weather: supply in halves of a unit, some of it perhaps from the stores.
+@derive(Copy, Eq)
+struct Second { made: u64, stored: u64, draw: u64 }
+
+@derive(Copy)
+struct MindModel { h: power.Hysteresis }
+
+priv fn seconds() -> Vec<Second> {
+    let out: Vec<Second> = []
+    for draw in 0..DRAWS.len() {
+        for made in 0..16u64 {
+            out.push(Second { made, stored: 0, draw })
+            out.push(Second { made, stored: 3, draw })
+        }
+    }
+    out
+}
+
+priv fn read(m: power.Mind, s: Second) -> power.Reading {
+    let made: f32 = s.made.to_f32() / 2.0
+    let stored: f32 = s.stored.to_f32() / 2.0
+    let shared = power.dispatch(made, stored, DRAWS[s.draw], m.on(LOADS))
+    power.Reading {
+        available: made + stored
+        from_store: shared.from_store
+        demand: DRAWS[s.draw].to_vec()
+        served: shared.served.clone()
+    }
+}
+
+impl verify.Model<power.Mind, Second> for MindModel {
+    fn init(_m: Self, mut out: Vec<power.Mind>) { out.push(.Steady) }
+    fn actions(_m: Self, _s: power.Mind, mut out: Vec<Second>) {
+        for s in seconds() { out.push(s) }
+    }
+    fn step(m: Self, s: power.Mind, a: Second) -> Option<power.Mind> { .Some(s.told(m.h, read(s, a))) }
+    fn check(_m: Self, s: power.Mind, mut broken: Vec<verify.FailureId>) {
+        let on = s.on(LOADS)
+        let right: bool = match s {
+            .Steady => true
+            .Strained { .. } => true
+            .Dark { .. } => true
+            .Shedding { .. } => on > 1 && on < LOADS
+            .Restoring { .. } => on > 1 && on < LOADS
+        }
+        if !right { broken.push(verify.FailureId.invariant("mind", verify.FailureKind.Custom("state and loads agree"))) }
+    }
+}
+
+priv fn reachable(h: power.Hysteresis) -> Vec<power.Mind> needs { std.test.Asserts } {
+    let found = verify.spec<MindModel, power.Mind, Second>(MindModel { h }).try_explore(.{ name: "mind" })
+    found.verdict.assert_proved()
+    let out: Vec<power.Mind> = []
+    for i in 0..found.space.states_len() {
+        if found.space.get_cloned(i) is .Some(m) { out.push(m) }
+    }
+    out
+}
+
+test "every state is reached, and none that should not be" {
+    // Steady, 30 strained, 30 dark, 30 for each of 2, 3 and 4 loads shedding, and 4 for each restoring.
+    assert reachable(power.Hysteresis {}).len() == 1 + 30 + 30 + 3 * 30 + 3 * 4
+}
+
+test "loads come back one at a time, with the margin to spare, and never soon after a cut" {
+    let h = power.Hysteresis {}
+    let backs: u64 = 0
+    for m in reachable(h) {
+        for s in seconds() {
+            let r = read(m, s)
+            let next = m.told(h, r)
+            let was = m.on(LOADS)
+            let now = next.on(LOADS)
+            // A cut starts the whole wait, so what is cut stays out for at least `hold` seconds.
+            if now < was { assert next is .Shedding { calm: 0, .. } | .Dark { calm: 0 } }
+            if now > was {
+                backs += 1
+                assert now == was + 1 && r.fits(h, now)
+                let waited: bool = match m {
+                    .Shedding { calm, .. } => calm + 1 == h.hold
+                    .Dark { calm } => calm + 1 == h.hold
+                    .Restoring { gap, .. } => gap + 1 == h.restore_gap
+                    .Steady => false
+                    .Strained { .. } => false
+                }
+                assert waited
+            }
+        }
+    }
+    assert backs > 0
+}
+
+test "from any state, a good supply brings everything back" {
+    let h = power.Hysteresis {}
+    let plenty = Second { made: 15, stored: 0, draw: 0 }
+    for m in reachable(h) {
+        let at = m
+        // One wait, then every load but the first a gap apart.
+        for _ in 0..h.hold + 3 * h.restore_gap { at = at.told(h, read(at, plenty)) }
+        assert at == .Steady
+    }
+}

@@ -1,0 +1,142 @@
+namespace prints
+
+// Taking a figure off the flat colour it was drawn on, so that a card can put foil behind it and let it
+// stand in front. It is for drawings with one figure on one colour; any other picture is left whole.
+
+/// How the cutting is judged. Shades are 0 to 255, and how far apart two are is the most any of their
+/// three differ by.
+@derive(Copy)
+struct Knife {
+    /// As close to the ground's shade as this is ground.
+    same: i32
+    /// The least of the picture's rim that has to be ground before there is said to be one.
+    rim: f64
+    /// The least and the most of the picture a figure can be.
+    least: f64
+    most: f64
+    /// How close a patch shut in by the figure has to be, and how many dots big, to be ground as well.
+    shut: i32
+    patch: u64
+    /// A ground with nothing brighter than this in it is a dark one.
+    dark: i32
+}
+
+const KNIFE: Knife = Knife { same: 26, rim: 0.62, least: 0.15, most: 0.93, shut: 7, patch: 260, dark: 70 }
+
+/// A figure, and the shade of the ground it was taken off.
+pub struct Cut {
+    pub figure: Cutout
+    pub ground: [f32; 3]
+}
+
+fn apart(a: [i32; 3], b: [i32; 3]) -> i32 {
+    let most: i32 = 0
+    for i in 0..3u64 {
+        let d: i32 = if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }
+        if d > most { most = d }
+    }
+    most
+}
+
+fn shade_of(dots: Vec<u8>, i: u64) -> [i32; 3] { [dots[i * 4].to_i32(), dots[i * 4 + 1].to_i32(), dots[i * 4 + 2].to_i32()] }
+
+/// Every dot joined to `start` that is as close as `same` to the ground. Marks them in `ground`.
+fn poured(dots: Vec<u8>, side: u64, start: Vec<u64>, to: [i32; 3], same: i32, mut ground: Vec<u8>) -> Vec<u64> {
+    let went: Vec<u64> = []
+    for s in start { if ground[s] == 0 && apart(shade_of(dots, s), to) <= same { ground[s] = 1; went.push(s) } }
+    let n: u64 = 0
+    while n < went.len() {
+        let k: u64 = went[n]
+        n += 1
+        let (x, y) = (k % side, k / side)
+        for d in 0..4u64 {
+            if (d == 0 && x == 0) || (d == 1 && x + 1 == side) || (d == 2 && y == 0) || (d == 3 && y + 1 == side) { continue }
+            let to_k: u64 = match d { 0 => k - 1, 1 => k + 1, 2 => k - side, _ => k + side }
+            if ground[to_k] == 0 && apart(shade_of(dots, to_k), to) <= same { ground[to_k] = 1; went.push(to_k) }
+        }
+    }
+    went
+}
+
+/// The figure in a square picture that is covered all over, if it is on one flat colour.
+pub fn cut(whole: Cutout) -> Option<Cut> requires whole.side > 8 && whole.dots.len() == whole.side * whole.side * 4 {
+    let side: u64 = whole.side
+    let dots: view Vec<u8> = whole.dots
+    // The top and the upper two thirds of both sides: a figure stands on the bottom.
+    let rim: Vec<u64> = []
+    for x in 0..side { rim.push(x) }
+    for y in 1..side * 2 / 3 { rim.push(y * side); rim.push(y * side + side - 1) }
+    // The shade most of them have, near enough.
+    let votes: Map<u64, u64> = Map.new<u64, u64>()
+    let best: u64 = 0
+    let most: u64 = 0
+    for k in rim {
+        let c: [i32; 3] = shade_of(dots, k)
+        let bin: u64 = (c[0] / 12).to_u64() * 10000 + (c[1] / 12).to_u64() * 100 + (c[2] / 12).to_u64()
+        let n: u64 = (votes.lookup(bin) ?? 0) + 1
+        votes.insert(bin, n)
+        if n > most { most = n; best = k }
+    }
+    let ground: [i32; 3] = shade_of(dots, best)
+    let same: u64 = rim.filter { k => apart(shade_of(dots, k), ground) <= KNIFE.same }.len()
+    if same.to_f64() < rim.len().to_f64() * KNIFE.rim { return .None }
+    let marks: Vec<u8> = Vec.zeroed_u8(side * side)
+    let clear: u64 = poured(dots, side, rim, ground, KNIFE.same, mut marks).len()
+    // What shows through a gap in the figure, between an arm and a body, is ground too. Not on a dark ground,
+    // though: there it cannot be told from the figure's own lines and pupils.
+    if apart(ground, [0, 0, 0]) >= KNIFE.dark {
+        let tried: Vec<u8> = marks.clone()
+        for k in 0..side * side {
+            if tried[k] != 0 || apart(shade_of(dots, k), ground) > KNIFE.shut { continue }
+            let patch: Vec<u64> = poured(dots, side, [k], ground, KNIFE.shut, mut tried)
+            if patch.len() >= KNIFE.patch { for p in patch { marks[p] = 1 }; clear += patch.len() }
+        }
+    }
+    let kept: f64 = 1.0 - clear.to_f64() / (side * side).to_f64()
+    if kept < KNIFE.least || kept > KNIFE.most { return .None }
+    let out: Vec<u8> = whole.dots.clone()
+    for y in 0..side { for x in 0..side {
+        let k: u64 = y * side + x
+        if marks[k] == 1 { out[k * 4 + 3] = 0; continue }
+        out[k * 4 + 3] = 255
+        // A dot at the edge is part ink and part ground: take the ground back out of it.
+        let edge: bool = false
+        for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1), (-2, 0), (2, 0), (0, -2), (0, 2)] {
+            let (nx, ny) = (x.to_i64() + dx, y.to_i64() + dy)
+            if nx < 0 || ny < 0 || nx >= side.to_i64() || ny >= side.to_i64() { continue }
+            if marks[(ny * side.to_i64() + nx).to_u64()] == 1 { edge = true }
+        }
+        if !edge { continue }
+        // The line round a figure is dark, so how far a dot is from the ground toward black is how much of it is line.
+        let c: [i32; 3] = shade_of(dots, k)
+        let much: f32 = 0.0
+        for i in 0..3u64 { if ground[i] > 24 { much = std.num.max(much, (ground[i] - c[i]).to_f32() / ground[i].to_f32()) } else { much = std.num.max(much, (c[i] - ground[i]).to_f32() / 120.0) } }
+        let covers: f32 = std.num.clamp(std.num.max(much, apart(c, ground).to_f32() / 150.0) * 1.12, 0.0, 1.0)
+        for i in 0..3u64 { if covers > 0.05 { out[k * 4 + i] = std.num.clamp((c[i].to_f32() - ground[i].to_f32() * (1.0 - covers)) / covers, 0.0, 255.0).to_u8() } }
+        out[k * 4 + 3] = (covers * 255.0).to_u8()
+    } }
+    .Some(Cut { figure: Cutout { side, dots: move out }, ground: [ground[0].to_f32(), ground[1].to_f32(), ground[2].to_f32()] })
+}
+
+/// A picture, four bytes to a dot, as a square one: its middle, if it is not.
+pub fn squared(wide: u64, high: u64, dots: Vec<u8>) -> Cutout requires dots.len() == wide * high * 4 {
+    let side: u64 = std.num.min(wide, high)
+    let (left, top) = ((wide - side) / 2, (high - side) / 2)
+    let out: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    for y in 0..side { for x in 0..side {
+        let k: u64 = ((top + y) * wide + left + x) * 4
+        for i in 0..4u64 { out.push(dots[k + i]) }
+    } }
+    Cutout { side, dots: move out }
+}
+
+/// The shade a picture comes to, taken all together.
+pub fn mean(c: Cutout) -> [f32; 3] requires c.side > 2 {
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    let n: f64 = 0.0
+    for k in 0..c.side * c.side / 7 {
+        for i in 0..3u64 { sum[i] += c.dots[k * 28 + i].to_f64() }
+        n += 1.0
+    }
+    [(sum[0] / n).to_f32(), (sum[1] / n).to_f32(), (sum[2] / n).to_f32()]
+}
