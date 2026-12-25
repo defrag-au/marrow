@@ -1,0 +1,92 @@
+namespace power.parity_tests
+
+// The grid this one was ported from is in Rust. It played these runs and printed a fingerprint of
+// everything it did; the same runs here must give the same bits. The inputs are whole numbers over
+// powers of two, so both start from the same place.
+
+const SECONDS: u64 = 5000
+
+const FROM_RUST: [u64; 12] = [
+    0x6ee9b520060ffbd5,
+    0x1f8e946e7775636a,
+    0x181eafad9a9dcb47,
+    0xf48e3dde084cbf33,
+    0xfb5acd53efb05cfb,
+    0x502d11152e346fcf,
+    0xd66aa42ec96e96ed,
+    0x2843565db510aa8d,
+    0xe40a177ba67c5a47,
+    0x1fa367a75c40f2f4,
+    0xff02c316e6090b78,
+    0x3b78865729a05123,
+]
+
+@derive(Copy)
+struct Draw { state: u32 }
+
+priv fn Draw.next(mut d: Draw, below: u32) -> u32 {
+    d.state ^= d.state << 13
+    d.state ^= d.state >> 17
+    d.state ^= d.state << 5
+    d.state % below
+}
+
+@derive(Copy)
+struct Print { hash: u64 }
+
+@overflow(wrap)
+priv fn Print.word(mut p: Print, w: u32) { p.hash = (p.hash ^ w.to_u64()) * 0x100000001b3 }
+
+/// A figure's bits, with a zero's sign dropped.
+priv fn Print.figure(mut p: Print, f: f32) { p.word((f + 0.0).to_bits()) }
+
+priv fn played(run: u32) -> u64 {
+    let draw = Draw { state: run * 7919 + 1 }
+    let print = Print { hash: 0xcbf29ce484222325 }
+    let grid = power.Grid.new(5, power.Hysteresis {})
+    if run % 3 > 0 {
+        grid.stores.push(power.Store { capacity: 100.0, charge_limit: 4.0, discharge_limit: 4.0, charge: 50.0 })
+    }
+    if run % 3 > 1 { grid.stores.push(power.Store { capacity: 40.0, charge_limit: 1.5, discharge_limit: 2.5 }) }
+    let left: u32 = 0
+    let supply: f32 = 0.0
+    let demand: Vec<f32> = [0.0 for _ in 0..5u64]
+    for _ in 0..SECONDS {
+        if left == 0 {
+            left = 1 + draw.next(90)
+            supply = draw.next(1025).to_f32() / 64.0
+            for i in 0..5u64 {
+                let drawn = draw.next(33)
+                demand[i] = if drawn > 6 { (drawn - 6).to_f32() / 8.0 } else { 0.0 }
+            }
+        }
+        left -= 1
+        for e in grid.step(supply, demand) {
+            match e {
+                .Shed(l) => print.word(l.to_u32())
+                .Restored(l) => print.word(8 + l.to_u32())
+                .Dark => print.word(16)
+            }
+        }
+        let standing: u32 = match grid.mind {
+            .Steady => 0
+            .Strained { .. } => 1
+            .Shedding { .. } => 2
+            .Dark { .. } => 3
+            .Restoring { .. } => 4
+        }
+        print.word(standing)
+        print.word(grid.on().to_u32())
+        for share in grid.last.served { print.figure(share) }
+        let charge: f32 = 0.0
+        for s in grid.stores { charge += s.charge }
+        print.figure(charge)
+        print.figure(grid.last.charged)
+        print.figure(grid.last.discharged)
+    }
+    print.hash
+}
+
+test "sixty thousand seconds match the Rust grid bit for bit" {
+    for run in 0..12u32 { assert played(run) == FROM_RUST[run.to_u64()] }
+}

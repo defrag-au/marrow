@@ -1,0 +1,82 @@
+namespace power
+
+// Batteries. Power is in the host's units and energy in unit-seconds. Every step is one second, so
+// the two share their numbers. All the stores on a grid work as one bank: together they behave as
+// one battery whose limits are the sum of theirs.
+
+/// How much of what a store takes in it can give back, taken off on the way in.
+pub const ROUND_TRIP: f32 = 0.9
+
+/// One battery: what it can hold, the most it takes in or gives out in a second, and its charge.
+@derive(Copy, Eq, std.Json)
+pub struct Store {
+    pub capacity: f32
+    pub charge_limit: f32
+    pub discharge_limit: f32
+    pub charge: f32 = 0.0
+}
+
+/// The most it could give in a second.
+pub fn Store.can_give(s: Store) -> f32 { s.discharge_limit.min(s.charge) }
+
+/// What would fill it in a second: more than its room, by the losses.
+priv fn Store.fill(s: Store) -> f32 { (s.capacity - s.charge).max(0.0) / ROUND_TRIP }
+
+/// The most it could take in a second.
+pub fn Store.can_take(s: Store) -> f32 { s.charge_limit.min(s.fill()) }
+
+/// Charge from `surplus`, and say what it took.
+pub fn Store.charge_from(mut s: Store, surplus: f32) -> f32 {
+    let fill = s.fill()
+    let take = surplus.max(0.0).min(s.charge_limit).min(fill)
+    if take > 0.0 {
+        // Filled is full exactly, not a rounding short of it.
+        s.charge = if take >= fill { s.capacity } else { (s.charge + take * ROUND_TRIP).min(s.capacity) }
+    }
+    take
+}
+
+/// Give toward `shortfall`, and say what it gave.
+pub fn Store.discharge_toward(mut s: Store, shortfall: f32) -> f32 {
+    let give = shortfall.max(0.0).min(s.discharge_limit).min(s.charge)
+    if give > 0.0 { s.charge = if give >= s.charge { 0.0 } else { (s.charge - give).max(0.0) } }
+    give
+}
+
+pub fn bank_can_give(stores: [Store]) -> f32 {
+    let sum: f32 = 0.0
+    for s in stores { sum += s.can_give() }
+    sum
+}
+
+pub fn bank_can_take(stores: [Store]) -> f32 {
+    let sum: f32 = 0.0
+    for s in stores { sum += s.can_take() }
+    sum
+}
+
+/// Draw the bank down toward `shortfall`, each store giving in proportion to what it can.
+pub fn bank_discharge(mut stores: Vec<Store>, shortfall: f32) -> f32 {
+    let can = bank_can_give(stores)
+    if can <= 0.0 || shortfall <= 0.0 { return 0.0 }
+    let share = (shortfall / can).min(1.0)
+    let gave: f32 = 0.0
+    for s in mut stores {
+        let ask = s.can_give() * share
+        gave += s.discharge_toward(ask)
+    }
+    gave
+}
+
+/// Charge the bank from `surplus`, each store taking in proportion to what it can.
+pub fn bank_charge(mut stores: Vec<Store>, surplus: f32) -> f32 {
+    let can = bank_can_take(stores)
+    if can <= 0.0 || surplus <= 0.0 { return 0.0 }
+    let share = (surplus / can).min(1.0)
+    let took: f32 = 0.0
+    for s in mut stores {
+        let offer = s.can_take() * share
+        took += s.charge_from(offer)
+    }
+    took
+}

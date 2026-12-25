@@ -1,0 +1,100 @@
+namespace power
+
+// A grid: its stores, its mind, and one `step` a second. The host says what its sources make and
+// what each load would draw. Only `+ - * /`, so the same inputs give the same bits everywhere.
+
+/// How a second's power is shared out.
+pub struct Dispatch {
+    /// How much of each load is served, 0 to 1. A load switched in that draws nothing is served.
+    pub served: Vec<f32>
+    /// What the stores give: only what the sources could not serve.
+    pub from_store: f32
+    /// What the sources have left for the stores to charge from.
+    pub surplus: f32
+}
+
+/// Serve the first `on` loads in order from `generation`, topped up by at most `can_give` from the
+/// stores. A second the stores give is never a second they charge.
+pub fn dispatch(generation: f32, can_give: f32, demand: [f32], on: u64) -> Dispatch {
+    let give = can_give.max(0.0)
+    let left = (generation + give).max(0.0)
+    let served: Vec<f32> = []
+    for i in 0..demand.len() {
+        if i >= on {
+            served.push(0.0)
+            continue
+        }
+        let want = demand[i]
+        let share: f32 = if want <= 0.0 { 1.0 } else { (left / want).min(1.0) }
+        served.push(share)
+        left -= want * share
+    }
+    // More left than the stores could give came from the sources. Less, and the stores made it up.
+    let from_store = (give - left).max(0.0).min(give)
+    let surplus: f32 = if from_store > 0.0 { 0.0 } else { (left - give).max(0.0) }
+    Dispatch { served: move served, from_store, surplus }
+}
+
+/// The grid as a second left it.
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub generation: f32
+    pub demand: Vec<f32>
+    pub served: Vec<f32>
+    /// What the stores took and gave.
+    pub charged: f32
+    pub discharged: f32
+}
+
+/// Saved and loaded whole, mind and all.
+@derive(Eq, std.Json)
+pub struct Grid {
+    pub hysteresis: Hysteresis
+    pub stores: Vec<Store>
+    pub mind: Mind
+    pub last: Snapshot
+}
+
+/// A grid of `loads` loads: steady, everything in, nothing drawn.
+pub fn Grid.new(loads: u64, hysteresis: Hysteresis) -> Grid requires loads > 0 {
+    Grid {
+        hysteresis
+        stores: []
+        mind: .Steady
+        last: Snapshot {
+            generation: 0.0
+            demand: [0.0 for _ in 0..loads]
+            served: [1.0 for _ in 0..loads]
+            charged: 0.0
+            discharged: 0.0
+        }
+    }
+}
+
+/// How many loads it was made for.
+pub fn Grid.loads(g: Grid) -> u64 { g.last.demand.len() }
+
+/// How many of them are switched in.
+pub fn Grid.on(g: Grid) -> u64 { g.mind.on(g.loads()) }
+
+/// One second: `generation` topped up by the stores and served to `demand`, with what is left over
+/// charging them. Says what the grid did.
+pub fn Grid.step(mut g: Grid, generation: f32, demand: [f32]) -> Vec<Event> requires demand.len() == g.loads() {
+    let loads = g.loads()
+    let can_give = bank_can_give(g.stores)
+    let before = g.mind
+    let read = dispatch(generation, can_give, demand, before.on(loads))
+    let reading = Reading {
+        available: generation + can_give
+        from_store: read.from_store
+        demand: demand.to_vec()
+        served: read.served.clone()
+    }
+    g.mind = before.told(g.hysteresis, reading)
+    // The stores move for the loads as the mind left them.
+    let after = dispatch(generation, can_give, demand, g.on())
+    let discharged = bank_discharge(mut g.stores, after.from_store)
+    let charged = bank_charge(mut g.stores, after.surplus)
+    g.last = Snapshot { generation, demand: demand.to_vec(), served: after.served.clone(), charged, discharged }
+    events(before, g.mind, loads)
+}

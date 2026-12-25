@@ -11,8 +11,9 @@ Named for where blood is made.
 | `solid-stories` | The storybook of every shape in `solids`: a program, not for other projects to fetch |
 | `cards` | Trading cards to hold up to the light: a card's shape and curl, how it moves on springs and leans after a pointer, whether the pointer is on it, the lamps, and a Metal shader for four kinds of foil |
 | `prints` | Printing those cards: a TrueType reader, paper that knows where its foil is, a figure cut off a flat ground, and a card's face and back laid out from a picture and some words |
+| `power` | Sharing out power that may run short: loads in priority order, batteries, and a grid that cuts the least important load first and brings it back slowly |
 
-`easel`, `solids`, `cards` and `prints` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `cards`, `prints` and `power` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.21.
 
 ```sh
@@ -56,6 +57,14 @@ for every frame. Your project has the window, the textures and the Metal calls.
 - **Draw.** Send Metal `Card.mesh` for each card, put `Room.numbers` first in the scene's buffer, and put
   `cards.METAL` in front of your own shaders, as it has the `#include` lines. Then call `card_shaded` in
   your fragment shader. What it needs of the textures is said above `METAL` in `cards/metal.blood`.
+  `cards.WGSL` is the same shader for WebGPU, so that a web page can draw them too.
+
+## Patterns
+
+Ways of working that a package cannot carry, each a page beside code here that is tested.
+
+- [Small machines, fully checked](patterns/small-machines.md): the state machines in a simulation as an
+  enum and one function, with every state visited. `power` is its worked example.
 
 ## Using a package
 

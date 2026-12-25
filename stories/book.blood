@@ -136,7 +136,7 @@ pub fn told_dialled(title: str, move stories: Vec<easel.Story>, args: Vec<str>, 
         for i in 0..book.stories.len() { say("${book.stories[i].file()}   ${book.facts[i]}") }
         return 0
     }
-    let dialled: Option<f64> = if args.len() == 3 { try { .Some(std.num.parse_f64(args[2])?) } catch { _ => .None } } else { .None }
+    let dialled: Option<f64> = if args.len() == 3 { try { .Some(std.num.parse_f64(args[2])?) } catch { std.Malformed { .. } => .None } } else { .None }
     if args.len() != 2 && dialled is .None { say("usage: [list | <name> <file.png> [<dial, 0 to 1>] | all <folder>]"); return 2 }
     let taken: u64 = 0
     for i in 0..book.stories.len() {

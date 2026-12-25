@@ -1,0 +1,91 @@
+namespace power.tests
+
+const EACH_ONE: [f32; 5] = [1.0, 1.0, 1.0, 1.0, 1.0]
+
+priv fn grid() -> power.Grid { power.Grid.new(5, power.Hysteresis {}) }
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.00001 }
+
+test "loads are cut lowest first" {
+    let g = grid()
+    assert g.step(6.0, EACH_ONE).is_empty()
+    assert g.mind == .Steady
+    // 3.6 for five loads of 1: the fourth stays in at 0.6 and the fifth gets nothing.
+    assert g.step(3.6, EACH_ONE) == [.Shed(4)]
+    assert g.mind == .Shedding { on: 4, calm: 0 }
+    assert near(g.last.served[3], 0.6) && g.last.served[4] == 0.0
+    assert g.step(2.4, EACH_ONE) == [.Shed(3), .Shed(2)]
+    assert g.step(0.0, EACH_ONE) == [.Shed(1), .Dark]
+    assert g.mind == .Dark { calm: 0 }
+}
+
+test "a load drawing nothing does not hide a shortfall above it" {
+    let demand: [f32; 5] = [0.0, 1.0, 1.0, 0.0, 0.0]
+    let g = grid()
+    assert g.step(0.4, demand) == [.Shed(4), .Shed(3), .Shed(2), .Shed(1), .Dark]
+    let h = grid()
+    let _ = h.step(1.3, demand)
+    assert h.on() == 2 && h.last.served[1] == 1.0
+}
+
+test "a cut load comes back only once the margin has held" {
+    let g = grid()
+    let _ = g.step(3.6, EACH_ONE)
+    for supply in [5.0f32, 5.4] {
+        for _ in 0..120 { assert g.step(supply, EACH_ONE).is_empty() }
+    }
+    for _ in 0..20 { assert g.step(6.0, EACH_ONE).is_empty() }
+    // A lull starts the wait again.
+    let _ = g.step(5.2, EACH_ONE)
+    for _ in 0..29 { assert g.step(6.0, EACH_ONE).is_empty() }
+    assert g.step(6.0, EACH_ONE) == [.Restored(4)]
+    assert g.mind == .Steady
+}
+
+test "from dark, loads come back one at a time" {
+    let g = grid()
+    let _ = g.step(0.0, EACH_ONE)
+    let back: Vec<(u64, power.Event)> = []
+    for second in 0..200u64 {
+        for e in g.step(9.0, EACH_ONE) { back.push((second, e)) }
+    }
+    assert back == [(29, .Restored(1)), (33, .Restored(2)), (37, .Restored(3)), (41, .Restored(4))]
+    assert g.mind == .Steady
+}
+
+test "the stores carry a shortfall before anything is cut, and the grid reads strained" {
+    let g = grid()
+    g.stores.push(power.Store { capacity: 100.0, charge_limit: 4.0, discharge_limit: 4.0, charge: 50.0 })
+    assert g.step(3.0, EACH_ONE).is_empty()
+    assert g.mind == .Strained { calm: 0 }
+    assert near(g.last.discharged, 2.0) && g.last.charged == 0.0 && near(g.stores[0].charge, 48.0)
+    // Past what the store can add, the lowest goes.
+    assert g.step(0.4, EACH_ONE) == [.Shed(4)]
+}
+
+test "a surplus charges the stores, within their limits" {
+    let g = grid()
+    g.stores.push(power.Store { capacity: 100.0, charge_limit: 4.0, discharge_limit: 4.0 })
+    let _ = g.step(6.0, EACH_ONE)
+    assert near(g.last.charged, 1.0) && near(g.stores[0].charge, power.ROUND_TRIP)
+    let _ = g.step(10.0, EACH_ONE)
+    assert near(g.last.charged, 4.0)
+    for _ in 0..100 { let _ = g.step(10.0, EACH_ONE) }
+    assert g.stores[0].charge == 100.0 && g.last.charged == 0.0
+}
+
+test "a grid saved part way through carries on as if it never stopped" {
+    let g = grid()
+    g.stores.push(power.Store { capacity: 9.0, charge_limit: 4.0, discharge_limit: 2.0, charge: 3.1 })
+    // Down to two loads, and at 35 seconds the third is back and the fourth has just come.
+    let _ = g.step(0.0, EACH_ONE)
+    for _ in 0..35 { let _ = g.step(9.0, EACH_ONE) }
+    assert g.mind is .Restoring { .. } | .Shedding { .. }
+    let loaded = std.json.decode<power.Grid>(std.json.encode(g))?
+    assert loaded == g
+    for k in 0..90u64 {
+        let supply: f32 = if k < 60 { 9.0 } else { 0.5 }
+        assert g.step(supply, EACH_ONE) == loaded.step(supply, EACH_ONE)
+        assert loaded == g
+    }
+}
