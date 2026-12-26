@@ -29,9 +29,9 @@ jobs:
       # The version is here and not a `toolchain:` in workspace.blood, which would also decide the
       # compiler on our own machines. Moving to another Blood means changing both lines below, and
       # running `blood pkg lock` with it.
-      - uses: anomalyco/blood/.github/actions/setup-blood@37743b769c9addf5c6ed0357caede6d6e8979992 # v0.0.21
+      - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
         with:
-          version: "0.0.21"
+          version: "0.0.23"
 
       - name: package.lock is up to date
         run: |

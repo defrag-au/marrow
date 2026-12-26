@@ -14,7 +14,7 @@ Named for where blood is made.
 | `power` | Sharing out power that may run short: loads in priority order, batteries, and a grid that cuts the least important load first and brings it back slowly |
 
 `easel`, `solids`, `cards`, `prints` and `power` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
-`ui`, and `package.lock` here takes Blood 0.0.21.
+`ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh
 blood test
