@@ -14,8 +14,9 @@ Named for where blood is made.
 | `power` | Sharing out power that may run short: loads in priority order, batteries, and a grid that cuts the least important load first and brings it back slowly |
 | `widgets` | Things to press and read, laid over a scene your project draws: lettering from a TrueType font, panes of smoked glass, a meter of how fast it is all going, and a tray for finding and doing things |
 | `arcade.core` | A vending machine for packs of cards, in `arcade/`: its sizes, parts and lamps, how a pack is pushed off its shelf and falls, what is pressed where, and what is wrong with one whose sizes do not work. Your project draws it |
+| `packs-core` | A booster pack of those cards, in `packs/`: which of a ranked collection's tokens are dealt into one, foil that tears where a finger pulls it, how the cards come out, and what it all sounds like. Your project draws it and plays the sound |
 
-`easel`, `solids`, `cards`, `prints`, `power`, `widgets` and `arcade.core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `cards`, `prints`, `power`, `widgets`, `arcade.core` and `packs-core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh

@@ -1,0 +1,104 @@
+namespace packs.core
+
+// What opening a pack sounds like, made a moment at a time: foil tearing is noise that comes in crackles,
+// a card is a breath of air and a tap, and a good card rings.
+
+pub const RATE: f64 = 48000.0
+
+/// A sound that has been struck and is dying away.
+@derive(Copy)
+struct Ring {
+    /// How long it has been going; it has not begun while this is less than nought.
+    t: f64
+    lasts: f64
+    loud: f64
+    kind: Kind
+    side: f64
+}
+
+@derive(Copy, Eq)
+enum Kind {
+    /// A pure note, so many a second.
+    Note { pitch: f64 }
+    /// Air, brighter or duller, 0 to 1, that swells and goes.
+    Air { bright: f64 }
+    /// A tap on something.
+    Tap { pitch: f64 }
+}
+
+pub struct Ear {
+    pub on: bool
+    rings: Vec<Ring>
+    dice: Dice
+    /// The tear: how loud it is, how loud it is going to be, and how much of the last crackle is left.
+    tear: f64
+    crackle: f64
+    dull: f64
+    air: f64
+}
+
+pub fn Ear.new() -> Ear { Ear { on: true, rings: [], dice: Dice.new(99), tear: 0.0, crackle: 0.0, dull: 0.0, air: 0.0 } }
+
+fn Ear.ring(mut e: Ear, after: f64, lasts: f64, loud: f64, side: f64, kind: Kind) { e.rings.push(Ring { t: -after, lasts, loud, kind, side }) }
+
+/// The notes a tier rings with. PROPOSED.
+fn Tier.notes(t: Tier) -> Vec<f64> {
+    match t {
+        .Common | .Uncommon => []
+        .Rare => [659.3, 987.8]
+        .Epic => [587.3, 880.0, 1174.7, 1480.0]
+        .Grail => [523.3, 784.0, 1046.5, 1318.5, 1568.0, 2093.0]
+    }
+}
+
+pub fn Ear.hear(mut e: Ear, s: Sound) {
+    match s {
+        .Grab => e.ring(0.0, 0.05, 0.10, -0.2, .Air { bright: 0.9 })
+        .Opened => { e.ring(0.0, 0.10, 0.5, 0.2, .Air { bright: 1.0 }); e.ring(0.0, 0.09, 0.30, 0.0, .Tap { pitch: 150.0 }); e.ring(0.32, 0.75, 0.20, 0.0, .Air { bright: 0.35 }) }
+        .Slide => { for i in 0..CARDS { e.ring(0.07 * i.to_f64(), 0.14, 0.13, (i.to_f64() - 2.0) * 0.3, .Air { bright: 0.5 }) } }
+        .Set => { e.ring(0.0, 0.10, 0.12, 0.0, .Air { bright: 0.5 }); e.ring(0.05, 0.05, 0.16, 0.0, .Tap { pitch: 210.0 }) }
+        .Snap => e.ring(0.0, 0.05, 0.2, 0.0, .Tap { pitch: 300.0 })
+        .Turn { tier } => {
+            e.ring(0.0, 0.22, 0.22, 0.2, .Air { bright: 0.45 })
+            e.ring(0.16, 0.06, 0.30, 0.0, .Tap { pitch: 180.0 })
+            let notes: Vec<f64> = tier.notes()
+            for i in 0..notes.len() { e.ring(0.14 + 0.065 * i.to_f64(), 1.1 + 0.25 * tier.number().to_f64(), 0.085, (i.to_f64() - 2.0) * 0.22, .Note { pitch: notes[i] }) }
+        }
+    }
+}
+
+/// The next `n` moments, left and right by turns, while foil tears at `ripping` centimetres a second.
+pub fn Ear.next(mut e: Ear, n: u64, ripping: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(n * 2)
+    let aim: f64 = std.num.min(ripping / 40.0, 1.0)
+    let step: f64 = 1.0 / RATE
+    for _ in 0..n {
+        let hiss: f64 = e.dice.unit() * 2.0 - 1.0
+        e.tear += (aim - e.tear) * (if aim > e.tear { 0.004 } else { 0.0006 })
+        // Each crackle is one little bond letting go: the faster it goes, the more there are.
+        if e.dice.unit() < e.tear * 0.012 { e.crackle = e.dice.within(0.35, 1.0) }
+        e.crackle *= 0.9965
+        e.dull += (hiss - e.dull) * 0.28
+        e.air += (hiss - e.air) * 0.06
+        let sharp: f64 = hiss - e.dull
+        let torn: f64 = sharp * (e.crackle * 0.55 + e.tear * 0.12) * e.tear
+        let (left, right): (f64, f64) = (torn, torn)
+        for r in mut e.rings {
+            r.t += step
+            if r.t < 0.0 || r.t > r.lasts { continue }
+            let gone: f64 = r.t / r.lasts
+            let v: f64 = match r.kind {
+                .Note { pitch } => { let w: f64 = r.t * pitch * std.f64.PI * 2.0; (std.f64.sin(w) + 0.28 * std.f64.sin(w * 2.0) * (1.0 - gone) + 0.10 * std.f64.sin(w * 3.01)) * std.f64.exp(-gone * 5.0) * std.num.min(r.t * 400.0, 1.0) * (1.0 - gone) }
+                .Air { bright } => (sharp * bright + e.air * 2.4 * (1.0 - bright)) * std.f64.sin(gone * std.f64.PI) * (1.0 - gone * 0.6)
+                .Tap { pitch } => (std.f64.sin(r.t * pitch * std.f64.PI * 2.0 * (1.0 - gone * 0.35)) + 0.25 * e.dull) * std.f64.exp(-gone * 6.0)
+            }
+            left += v * r.loud * (1.0 - std.num.max(r.side, 0.0))
+            right += v * r.loud * (1.0 + std.num.min(r.side, 0.0))
+        }
+        let k: f64 = if e.on { 0.9 } else { 0.0 }
+        out.push(std.num.clamp(left * k, -0.95, 0.95).to_f32())
+        out.push(std.num.clamp(right * k, -0.95, 0.95).to_f32())
+    }
+    e.rings.retain { r => r.t < r.lasts }
+    out
+}

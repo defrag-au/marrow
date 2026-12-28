@@ -1,0 +1,401 @@
+namespace packs.core
+
+// Opening a pack, from the first touch to the last card. It is told where the pointer is and how much
+// time has gone by, and says where everything is. The window, a film and the tests all drive it this way.
+
+/// Where it is looked at from, in a window that is a good deal wider than it is high.
+pub const LENS: cards.Lens = cards.Lens { off: 34.0, half: 8.6 }
+
+/// How the cards are laid out: side by side, or on a screen held upright, above and below one another.
+@derive(Copy, Eq)
+pub enum Shape { Wide, Tall }
+
+/// The least that is seen from the middle to the side, for all of the cards to be in sight.
+fn Shape.side(s: Shape) -> f64 { match s { .Wide => 14.6, .Tall => 4.8 } }
+
+/// And from the middle up.
+fn Shape.up(s: Shape) -> f64 { match s { .Wide => LENS.half, .Tall => 9.4 } }
+
+/// Suits it to a screen `aspect` times as wide as it is high.
+pub fn Play.fit(mut p: Play, aspect: f64) requires aspect > 0.0 {
+    p.shape = if aspect < 1.0 { .Tall } else { .Wide }
+    p.lens = cards.Lens { half: std.num.max(p.shape.up(), p.shape.side() / aspect), ..LENS }
+}
+
+@derive(Copy, Eq)
+pub enum Phase {
+    /// Nobody has torn it all the way yet.
+    Sealed
+    /// Open, and the cards are on their way out.
+    Rising
+    /// The cards are being turned over; which is up, if one is.
+    Turning { shown: Option<u64> }
+    /// All of them are up; which is held close, if one is.
+    Spread { held: Option<u64> }
+}
+
+/// What the pointer has hold of.
+@derive(Copy)
+enum Hand {
+    Off
+    /// Pressed, and gone this far since: a tap, unless it goes further.
+    On { x: f64, y: f64, gone: f64 }
+    /// The strip: where it was taken hold of, and how far it was torn then.
+    Strip { x: f64, y: f64, torn: f64 }
+}
+
+/// Something worth hearing.
+@derive(Copy, Eq)
+pub enum Sound { Grab, Opened, Slide, Turn { tier: Tier }, Set, Snap }
+
+/// A bit of foil or a spark.
+@derive(Copy)
+pub struct Fleck {
+    pub at: solids.V3
+    speed: solids.V3
+    pub turn: f64
+    spin: f64
+    pub size: f64
+    /// How long it has left, and how long it had, seconds.
+    pub left: f64
+    pub had: f64
+    /// Whose colour it is; a bit of foil has none.
+    pub tier: Option<Tier>
+}
+
+/// Less than this is a tap. Centimetres.
+const SLOP: f64 = 0.35
+
+const LOOSE: cards.Spring = cards.Spring { firm: 70.0, calm: 0.85 }
+const BRISK: cards.Spring = cards.Spring { firm: 120.0, calm: 0.72 }
+const HEAVY: cards.Spring = cards.Spring { firm: 26.0, calm: 1.0 }
+
+/// Half a turn: a card with its back to us.
+const AWAY: f64 = 3.141592653589793
+
+pub struct Play {
+    pub lens: cards.Lens
+    shape: Shape
+    pub foil: Foil
+    pub phase: Phase
+    pub tiers: Vec<Tier>
+    pub pack: cards.Mover
+    /// Where the strip hangs from: with the pack until it is off, and then where that was.
+    pub strap: cards.Frame
+    pub cards: Vec<cards.Mover>
+    pub flecks: Vec<Fleck>
+    pub sounds: Vec<Sound>
+    /// How strongly the last good card lit everything up, dying away.
+    pub flash: f64
+    /// How strongly the light behind the cards shines, and whose it is.
+    pub halo: f64
+    pub lit: Tier
+    pub lit_at: solids.V3
+    pub time: f64
+    /// How long it has been in this phase, and since a card was last turned.
+    since: f64
+    turned: f64
+    point: (f64, f64)
+    hand: Hand
+    /// The strip lets go of the hand a moment after it is off.
+    freed: bool
+    dice: Dice
+}
+
+/// Where a card lies in the shut pack. The first to be turned over is nearest.
+fn packed(i: u64) -> solids.V3 { solids.v3(0.0, -0.22, (2.0 - i.to_f64()) * (cards.CARD.thick + 0.006)) }
+
+pub fn Play.new(move tiers: Vec<Tier>, seed: u64) -> Play requires tiers.len() == CARDS {
+    let rest: cards.Stance = cards.Stance { yaw: -0.5, at: solids.v3(0.0, -20.0, 0.0), ..cards.Stance.still(solids.v3(0.0, 0.0, 0.0)) }
+    let pack: cards.Mover = cards.Mover.at(rest, cards.Spring { firm: 38.0, calm: 0.8 })
+    pack.to = cards.Stance.still(solids.v3(0.0, 0.0, 0.0))
+    let held: Vec<cards.Mover> = []
+    for i in 0..CARDS { held.push(cards.Mover.at(cards.Stance { yaw: AWAY, ..cards.Stance.still(packed(i)) }, LOOSE)) }
+    Play {
+        lens: LENS, shape: .Wide, foil: Foil.new(PACK, seed), phase: .Sealed, tiers: move tiers, strap: rest.frame(), pack: move pack, cards: move held, flecks: [], sounds: []
+        flash: 0.0, halo: 0.0, lit: .Common, lit_at: solids.v3(0.0, 0.0, 0.0), time: 0.0, since: 0.0, turned: 0.0, point: (0.0, 0.0), hand: .Off, freed: false, dice: Dice.new(seed + 77)
+    }
+}
+
+/// The card under a place, the nearest if there are several.
+pub fn Play.over(p: Play, x: f64, y: f64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let near: f64 = -1000.0
+    for i in 0..p.cards.len() {
+        let s: cards.Stance = p.cards[i].now
+        if cards.CARD.under(s, p.lens, x, y) && s.at.z > near { found = .Some(i); near = s.at.z }
+    }
+    found
+}
+
+/// The card that is being looked at, if one is.
+pub fn Play.looked_at(p: Play) -> Option<u64> {
+    match p.phase {
+        .Turning { shown } => shown
+        .Spread { held } => if held is .Some(_) { held } else { p.over(p.point.0, p.point.1) }
+        _ => .None
+    }
+}
+
+/// Whether a place is close enough to the tear to take hold of the strip there.
+pub fn Play.strip_near(p: Play, x: f64, y: f64) -> bool {
+    if !(p.phase is .Sealed) { return false }
+    let line: f64 = (0.5 - p.foil.pack.tear / p.foil.pack.tall) * p.foil.pack.tall
+    std.f64.abs(x) < p.foil.pack.wide * 0.5 + 3.0 && y > line - 2.4 && y < line + 5.5
+}
+
+pub fn Play.press(mut p: Play, x: f64, y: f64) {
+    p.point = (x, y)
+    if p.strip_near(x, y) {
+        p.hand = .Strip { x, y, torn: p.foil.torn }
+        p.sounds.push(.Grab)
+    } else { p.hand = .On { x, y, gone: 0.0 } }
+}
+
+pub fn Play.move_to(mut p: Play, x: f64, y: f64) {
+    p.point = (x, y)
+    if p.hand is .On { x: from_x, y: from_y, gone } { p.hand = .On { x: from_x, y: from_y, gone: std.num.max(gone, std.f64.hypot(x - from_x, y - from_y)) } }
+    if p.hand is .Strip { x: from_x, .. } {
+        // Whichever way it is first pulled is the way it tears.
+        if p.foil.from is .None && std.f64.abs(x - from_x) > 0.25 { p.foil.from = .Some(if x > from_x { .Left } else { .Right }) }
+    }
+}
+
+pub fn Play.release(mut p: Play) {
+    let tapped: bool = p.hand is .On { gone, .. } && gone < SLOP
+    p.hand = .Off
+    if tapped { p.tap() }
+}
+
+/// Everything a tap does.
+pub fn Play.tap(mut p: Play) {
+    match p.phase {
+        .Sealed | .Rising => {}
+        .Turning { shown } => {
+            let next: u64 = if shown is .Some(i) { i + 1 } else { 0 }
+            if next < CARDS { p.turn(next) } else {
+                p.phase = .Spread { held: .None }
+                p.since = 0.0
+                p.sounds.push(.Slide)
+            }
+        }
+        .Spread { held } => {
+            let (x, y) = p.point
+            let to: Option<u64> = if held is .Some(_) { .None } else { p.over(x, y) }
+            if to is .Some(_) || held is .Some(_) { p.sounds.push(.Set) }
+            p.phase = .Spread { held: to }
+        }
+    }
+}
+
+fn Play.turn(mut p: Play, i: u64) {
+    let tier: Tier = p.tiers[i]
+    p.phase = .Turning { shown: .Some(i) }
+    p.turned = 0.0
+    p.lit = tier
+    p.sounds.push(.Turn { tier })
+    // The good ones light the room.
+    p.flash = match tier { .Grail => 1.0, .Epic => 0.55, .Rare => 0.2, _ => 0.0 }
+    let sparks: u64 = match tier { .Grail => 150, .Epic => 80, .Rare => 26, _ => 0 }
+    for _ in 0..sparks {
+        let round: f64 = p.dice.within(0.0, AWAY * 2.0)
+        let out: f64 = p.dice.within(9.0, 34.0)
+        let left: f64 = p.dice.within(0.7, 2.1)
+        let (sin, cos) = std.f64.sin_cos(round)
+        p.flecks.push(Fleck {
+            at: solids.v3(cos * 3.4, 0.6 + sin * 4.4, 3.0), speed: solids.v3(cos * out, sin * out + 5.0, p.dice.within(-3.0, 9.0))
+            turn: round, spin: p.dice.within(-9.0, 9.0), size: p.dice.within(0.05, 0.15), left, had: left, tier: .Some(tier)
+        })
+    }
+}
+
+/// How a card held up to us leans after the pointer.
+fn Play.leans(p: Play, s: cards.Stance, by: f64) -> cards.Stance {
+    let (x, y) = p.point
+    s.leaning(p.lens, x, y, by)
+}
+
+/// Where a card belongs while they are being turned over.
+fn Play.turning(p: Play, i: u64, shown: Option<u64>) -> cards.Stance {
+    let up: u64 = if shown is .Some(k) { k } else { 0 }
+    let n: f64 = i.to_f64()
+    if shown is .Some(k) && k == i { return p.leans(cards.Stance.still(solids.v3(0.0, 0.35, 8.5)), 1.0) }
+    if p.shape == .Tall && !(shown is .None) {
+        // Done with: small, in a row along the top. Still to come: face down at the foot.
+        if i < up { return cards.Stance { roll: 0.03 * (n - 1.5), size: 0.42, ..cards.Stance.still(solids.v3((n - 1.5) * 2.3, p.lens.half - 1.75, 0.1 * n)) } }
+        let wait: f64 = (i - up).to_f64()
+        return cards.Stance { yaw: AWAY, roll: 0.05 - 0.035 * wait, size: 0.6, ..cards.Stance.still(solids.v3(0.12 * wait, 1.3 - p.lens.half, 1.0 - 0.06 * wait)) }
+    }
+    if !(shown is .None) && i < up {
+        // Done with: fanned out to the left, the last one on top.
+        let back: f64 = (up - i).to_f64()
+        return cards.Stance { roll: 0.10 + 0.07 * back, yaw: 0.28, size: 0.92, ..cards.Stance.still(solids.v3(-9.6 - 0.75 * back, -0.3 - 0.25 * back, 0.8 - 0.35 * back)) }
+    }
+    if shown is .None { return p.leans(cards.Stance { yaw: AWAY, ..cards.Stance.still(solids.v3(0.0, 0.2, 4.0 - n * 0.05)) }, 0.35) }
+    // Still to come: face down on the right.
+    let wait: f64 = (i - up).to_f64()
+    cards.Stance { yaw: AWAY - 0.28, roll: -0.09 - 0.015 * wait, size: 0.92, ..cards.Stance.still(solids.v3(9.7 + 0.10 * wait, -0.3 + 0.05 * wait, 1.0 - 0.06 * wait)) }
+}
+
+/// And once they are all up.
+fn Play.spread(p: Play, i: u64, held: Option<u64>, under: Option<u64>) -> cards.Stance {
+    let n: f64 = i.to_f64() - 2.0
+    if held is .Some(k) && k == i { return p.leans(cards.Stance.still(solids.v3(0.0, 0.3, if p.shape == .Tall { 8.5 } else { 11.5 })), 1.0) }
+    // Back, but still well in front of the wall.
+    let far: f64 = if held is .Some(_) { -4.5 } else { 0.0 }
+    let s: cards.Stance = match p.shape {
+        .Wide => cards.Stance { roll: -0.045 * n, size: 0.84, ..cards.Stance.still(solids.v3(n * 5.75, 0.55 - 0.24 * n * n, far + 0.1 * n)) }
+        // As the five spots on a die, the best in the middle and over the rest.
+        .Tall => {
+            let (x, y): (f64, f64) = match i { 0 => (-1.0, 1.0), 1 => (1.0, 1.0), 2 => (-1.0, -1.0), 3 => (1.0, -1.0), _ => (0.0, 0.0) }
+            cards.Stance { roll: 0.03 * x * y, size: if i < 4 { 0.62 } else { 0.7 }, ..cards.Stance.still(solids.v3(x * 2.4, y * 6.0, far + 0.1 * n)) }
+        }
+    }
+    if held is .None && under is .Some(k) && k == i { return p.leans(cards.Stance { roll: s.roll * 0.4, ..cards.Stance { at: solids.add(s.at, solids.v3(0.0, 0.35, 3.2)), ..s } }, 1.0) }
+    p.leans(s, 0.16)
+}
+
+fn Play.tear(mut p: Play, dt: f64) {
+    let foil: Pack = p.foil.pack
+    let (x, y) = p.point
+    let hand: Option<solids.V3> = .None
+    if p.hand is .Strip { x: from_x, y: from_y, torn } && p.foil.from is .Some(from) && !p.freed {
+        let onward: f64 = if from == .Left { 1.0 } else { -1.0 }
+        if !p.foil.open() { p.foil.pull(torn + (x - from_x) * onward * 1.12 / foil.wide, dt) }
+        let tip: solids.V3 = p.foil.tip()
+        let long: f64 = p.foil.torn * foil.wide
+        // The hand goes ahead of the tear, and up and toward us as the strip gets longer.
+        let ahead: solids.V3 = solids.v3(onward * (0.25 + 0.12 * long), 0.55 + 0.40 * long + std.num.clamp((y - from_y) * 0.5, -1.2, 3.0), 0.30 + 0.46 * long)
+        // But never further than the strip reaches: foil does not stretch.
+        let far: f64 = solids.length(ahead)
+        let to: solids.V3 = solids.add(tip, solids.mul(ahead, std.num.min(1.0, 0.86 * long / far)))
+        if p.foil.torn > 0.02 { hand = .Some(to) }
+        // Little bits come off as it goes.
+        if p.foil.ripping > 4.0 {
+            for _ in 0..(1 + p.dice.below(3)) {
+                let left: f64 = p.dice.within(0.5, 1.2)
+                p.flecks.push(Fleck {
+                    at: p.strap.place(solids.add(tip, solids.v3(p.dice.within(-0.1, 0.1), 0.0, 0.1))), speed: solids.v3(p.dice.within(-7.0, 7.0), p.dice.within(1.0, 13.0), p.dice.within(1.0, 13.0))
+                    turn: p.dice.within(0.0, 6.0), spin: p.dice.within(-16.0, 16.0), size: p.dice.within(0.025, 0.075), left, had: left, tier: .None
+                })
+            }
+        }
+    } else { p.foil.ripping = 0.0 }
+    if p.foil.open() && p.phase is .Sealed {
+        p.phase = .Rising
+        p.since = 0.0
+        p.sounds.push(.Opened)
+    }
+    if p.phase is .Rising && p.since > 0.16 && !p.freed {
+        p.freed = true
+        hand = .None
+        let onward: f64 = if p.foil.from is .Some(.Right) { -1.0 } else { 1.0 }
+        p.foil.fling(solids.v3(onward * 30.0, 34.0, 26.0))
+        if p.hand is .Strip { .. } { p.hand = .Off }
+    }
+    p.foil.sway(dt, solids.v3(0.0, 0.0, 0.0), hand)
+}
+
+/// Throws the strip.
+pub fn Foil.fling(mut f: Foil, speed: solids.V3) {
+    for k in 0..f.strip.len() {
+        // One end goes faster than the other, so that it turns over.
+        let end: f64 = (k % (ACROSS + 1)).to_f64() / ACROSS.to_f64()
+        f.was[k] = solids.sub(f.was[k], solids.mul(speed, CLOTH.step * (0.55 + 0.6 * end)))
+    }
+}
+
+/// Goes on by `dt` seconds.
+pub fn Play.step(mut p: Play, dt: f64) {
+    p.time += dt
+    p.since += dt
+    p.turned += dt
+    p.flash *= std.f64.exp(-dt * 2.6)
+    let (x, y) = p.point
+    match p.phase {
+        .Sealed => {
+            // It hangs there, breathing, and leans after the pointer until somebody has hold of it.
+            let gripped: bool = p.hand is .Strip { .. }
+            let idle: f64 = if gripped { 0.0 } else { 1.0 }
+            let lean: f64 = if gripped { 0.12 } else { 1.0 }
+            p.pack.to = cards.Stance {
+                yaw: std.num.clamp(x * 0.055, -0.5, 0.5) * lean + 0.05 * idle * std.f64.sin(p.time * 0.9), pitch: -std.num.clamp(y * 0.04, -0.3, 0.3) * lean
+                roll: 0.018 * idle * std.f64.sin(p.time * 0.7), ..cards.Stance.still(solids.v3(0.0, -0.1 + 0.12 * idle * std.f64.sin(p.time * 1.3), 0.0))
+            }
+        }
+        .Rising => {
+            let t: f64 = p.since
+            p.foil.mouth = smooth(0.0, 0.35, t)
+            p.pack.spring = HEAVY
+            // The pack is drawn down off the cards, and only then let fall.
+            p.pack.to = if t < 1.15 { cards.Stance.still(solids.v3(0.0, if t < 0.3 { -0.3 } else { -9.5 }, 0.0)) } else { cards.Stance { roll: 0.5, yaw: 0.7, ..cards.Stance.still(solids.v3(-3.0, -34.0, -4.0)) } }
+            if t > 1.75 { p.phase = .Turning { shown: .None }; p.since = 0.0 }
+        }
+        _ => {}
+    }
+    p.pack.step(dt)
+    if !p.foil.open() { p.strap = p.pack.now.frame() }
+    p.tear(dt)
+    let under: Option<u64> = p.over(x, y)
+    let inside: cards.Frame = p.pack.now.frame()
+    for i in 0..p.cards.len() {
+        let shut: bool = p.phase is .Sealed || (p.phase is .Rising && p.since < 0.3)
+        if shut {
+            p.cards[i].set(cards.Stance { at: inside.place(packed(i)), yaw: AWAY + p.pack.now.yaw, pitch: p.pack.now.pitch, roll: p.pack.now.roll, size: 1.0, bend: 0.0 })
+            continue
+        }
+        match p.phase {
+            .Rising => {
+                p.cards[i].spring = HEAVY
+                p.cards[i].to = if p.since < 1.15 { cards.Stance { yaw: AWAY, ..cards.Stance.still(solids.add(packed(i), solids.v3(0.0, 2.6, 0.0))) } } else { p.turning(i, .None) }
+            }
+            .Turning { shown } => {
+                p.cards[i].spring = if shown is .Some(k) && k == i { BRISK } else { LOOSE }
+                p.cards[i].to = p.turning(i, shown)
+            }
+            .Spread { held } => {
+                // One after another, not all at once.
+                let waits: bool = p.since < 0.07 * i.to_f64()
+                p.cards[i].spring = LOOSE
+                if !waits { p.cards[i].to = p.spread(i, held, under) }
+            }
+            .Sealed => {}
+        }
+        p.cards[i].step(dt)
+        // The air bends it as it turns.
+        p.cards[i].now.bend = std.num.clamp(p.cards[i].spin() * 0.0075, -0.09, 0.09)
+    }
+    p.shine(dt)
+    for f in mut p.flecks {
+        f.left -= dt
+        let slows: f64 = std.f64.exp(-dt * (if f.tier is .None { 1.6 } else { 2.4 }))
+        let falls: f64 = if f.tier is .None { 30.0 } else { 7.0 }
+        f.speed = solids.add(solids.mul(f.speed, slows), solids.v3(0.0, -falls * dt, 0.0))
+        f.at = solids.add(f.at, solids.mul(f.speed, dt))
+        f.turn += f.spin * dt
+    }
+    p.flecks.retain { f => f.left > 0.0 }
+}
+
+/// How brightly a tier shines of itself.
+fn Tier.shines(t: Tier) -> f64 { match t { .Common => 0.0, .Uncommon => 0.10, .Rare => 0.42, .Epic => 0.75, .Grail => 1.0 } }
+
+/// The light behind the cards. A good card that is next to come gives itself away.
+fn Play.shine(mut p: Play, dt: f64) {
+    let (tier, at, much): (Tier, solids.V3, f64) = match p.phase {
+        .Sealed | .Rising => (p.lit, p.lit_at, 0.0)
+        .Turning { shown } => {
+            let next: u64 = if shown is .Some(k) { k + 1 } else { 0 }
+            if shown is .Some(k) && p.tiers[k].shines() > 0.2 { (p.tiers[k], p.cards[k].now.at, p.tiers[k].shines()) }
+            else if next < CARDS && p.turned > 0.5 && p.tiers[next].shines() > 0.2 { (p.tiers[next], p.cards[next].now.at, p.tiers[next].shines() * (0.62 + 0.25 * std.f64.sin(p.time * 5.0))) }
+            else { (p.lit, p.lit_at, 0.0) }
+        }
+        .Spread { held } => {
+            let k: u64 = if held is .Some(h) { h } else { CARDS - 1 }
+            (p.tiers[k], p.cards[k].now.at, p.tiers[k].shines() * (if held is .Some(_) { 1.0 } else { 0.55 }))
+        }
+    }
+    // It goes out before it changes colour.
+    if tier != p.lit && p.halo > 0.05 && much > 0.0 { much = 0.0 } else if much > 0.0 { p.lit = tier; p.lit_at = at }
+    p.halo += (much - p.halo) * (1.0 - std.f64.exp(-dt * 7.0))
+}

@@ -1,0 +1,11 @@
+/// A booster pack: which of a collection's tokens are dealt into one, how its foil is made and tears, and
+/// how the cards come out of it. It asks for nothing from its host and knows nothing of any one collection.
+Package {
+    name: "packs-core"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "solids", caps: [] },
+        Dep { name: "cards", caps: [] },
+    ]
+}
