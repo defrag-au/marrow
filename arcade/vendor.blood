@@ -1,0 +1,169 @@
+namespace arcade.core
+
+// The vending machine: a slab of dark steel with one sheet of glass, a pale lit case of packs behind it, a
+// band with the one button, and a bin under that.
+
+/// A pack as it stands in a machine. Bigger than one is in the hand, so that it reads from across a room.
+@derive(Copy)
+pub struct Packet {
+    pub wide: f64 = 0.190
+    /// As tall and as thick as that makes it, by the shape of a real one.
+    pub tall: f64 = 0.3227
+    pub thick: f64 = 0.026
+}
+
+/// The sizes of the machine. By eye.
+@derive(Copy)
+pub struct Vendor {
+    pub wide: f64 = 0.98
+    pub tall: f64 = 1.94
+    pub deep: f64 = 0.74
+    /// How thick its sheet is, how much its edges are eased, and how wide the front is round the glass.
+    pub sheet: f64 = 0.018
+    pub ease: f64 = 0.0045
+    pub rim: f64 = 0.062
+    /// From the floor up: what it stands on, how far that is set in, the lip, the bin's mouth and the band.
+    pub plinth: f64 = 0.055
+    pub inset: f64 = 0.035
+    pub lip: f64 = 0.115
+    pub mouth: f64 = 0.300
+    pub band: f64 = 0.125
+    /// How far back the glass is, and from there to the shelves, which is what a pack falls through.
+    pub glass: f64 = 0.010
+    pub falls: f64 = 0.130
+    pub bin: f64 = 0.360
+    pub shelf: f64 = 0.012
+    pub columns: u64 = 3
+    pub rows: u64 = 3
+    /// How many stand one behind another, and how far apart.
+    pub lane: u64 = 5
+    pub apart: f64 = 0.082
+    pub packet: Packet = Packet {}
+    /// How far back the one in the bin leans, radians.
+    pub rests: f64 = 0.86
+    pub sale: Sale = Sale {}
+    pub lights: Lights = Lights {}
+}
+
+/// The lamps are hidden behind the rim of the glass. How wide a strip is, and how bright each one is.
+@derive(Copy)
+pub struct Lights {
+    pub strip: f64 = 0.036
+    pub sides: f64 = 24.0
+    pub top: f64 = 20.0
+    pub bin: f64 = 16.0
+}
+
+/// Whatever is wrong with a machine of these sizes.
+@derive(Copy, Eq)
+pub enum Fault { PackTooTall, PackTooWide, LaneTooLong, CannotFall, MouthTooLow, BinTooShallow }
+
+/// Where the bin's mouth begins and ends, and where the glass begins.
+pub fn Vendor.sill(v: Vendor) -> f64 { v.plinth + v.lip }
+pub fn Vendor.brow(v: Vendor) -> f64 { v.sill() + v.mouth }
+
+/// Its glass, the band under that, and the mouth of the bin.
+pub fn Vendor.pane(v: Vendor) -> Pane { Pane { left: v.rim - v.wide * 0.5, right: v.wide * 0.5 - v.rim, foot: v.brow() + v.band, top: v.tall - v.rim, back: v.glass } }
+pub fn Vendor.panel(v: Vendor) -> Pane { Pane { foot: v.brow(), top: v.brow() + v.band, back: 0.0, ..v.pane() } }
+pub fn Vendor.opening(v: Vendor) -> Pane { Pane { foot: v.sill(), top: v.brow(), back: 0.0, ..v.pane() } }
+
+/// How far up it is from one shelf to the next.
+pub fn Vendor.storey(v: Vendor) -> f64 { v.pane().tall() / v.rows.to_f64() }
+/// How far back the shelves begin.
+fn Vendor.edge(v: Vendor) -> f64 { v.glass + v.falls }
+
+/// Where a pack stands: its column from the left, its row from the top, and how many are before it.
+pub fn Vendor.spot(v: Vendor, column: u64, row: u64, behind: u64) -> solids.V3 {
+    let p: Pane = v.pane()
+    solids.v3(p.left + (column.to_f64() + 0.5) * p.wide() / v.columns.to_f64(), v.edge() + 0.030 + behind.to_f64() * v.apart, p.top - (row + 1).to_f64() * v.storey() + v.shelf)
+}
+
+/// Every pack in the case, from the front to the back of each lane.
+pub fn Vendor.stock(v: Vendor) -> Vec<Stock> {
+    let out: Vec<Stock> = []
+    for row in 0..v.rows { for column in 0..v.columns { for behind in 0..v.lane {
+        out.push(Stock { foot: v.spot(column, row, behind), lean: 0.0, which: row * v.columns + column, behind, own: behind })
+    } } }
+    out
+}
+
+/// The one that has fallen, as it rests in the bin.
+pub fn Vendor.fallen(v: Vendor) -> Stock { Stock { foot: solids.v3(0.02, 0.055, v.sill() + 0.004), lean: v.rests, which: 40, behind: 0, own: 0 } }
+
+pub fn Vendor.button(v: Vendor) -> Button {
+    let p: Pane = v.panel()
+    Button { at: solids.v3(p.right - 0.055, 0.0, (p.foot + p.top) * 0.5), radius: 0.034, proud: 0.020 }
+}
+
+/// Everything about it that never moves.
+pub fn Vendor.blocks(v: Vendor) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let (w, p, t, e): (f64, Pane, f64, f64) = (v.wide * 0.5, v.pane(), v.sheet, v.ease)
+    let back: f64 = v.deep - t
+    let sill: f64 = v.sill()
+    out.push(between((-w + v.inset, w - v.inset), (v.inset, v.deep - v.inset), (0.0, v.plinth), 0.0, .Dark))
+    // The slab: a thick front in one frame, with the lamps behind it, and sheet for the rest.
+    for side in [-1.0f64, 1.0] {
+        let (a, b, c): (f64, f64, f64) = (side * (w - t), side * w, side * p.right)
+        out.push(between((std.num.min(c, b), std.num.max(c, b)), (0.0, 0.026), (v.plinth, v.tall), e, .Steel))
+        out.push(between((std.num.min(a, b), std.num.max(a, b)), (0.026, v.deep), (v.plinth, v.tall), 0.001, .Steel))
+    }
+    out.push(between((-w + t, w - t), (0.026, v.deep), (v.tall - t, v.tall), 0.0, .Steel))
+    out.push(between((-w + t, w - t), (back, v.deep), (v.plinth, v.tall - t), 0.0, .Steel))
+    for (low, high) in [(p.top, v.tall), (v.brow(), p.foot), (v.plinth, sill)] { out.push(between((p.left, p.right), (0.0, 0.026), (low, high), e, .Steel)) }
+    // The case, pale all round.
+    let (inner, foot, top): (f64, f64, f64) = (w - t, p.foot, v.tall - t)
+    for side in [-1.0f64, 1.0] {
+        let (a, b): (f64, f64) = (side * (inner - 0.004), side * inner)
+        out.push(between((std.num.min(a, b), std.num.max(a, b)), (0.024, back), (foot, top), 0.0, .Case))
+    }
+    out.push(between((-inner, inner), (back - 0.006, back), (foot, top), 0.0, .Case))
+    out.push(between((-inner, inner), (0.024, back), (top - 0.004, top), 0.0, .Case))
+    for row in 0..v.rows {
+        let z: f64 = p.top - (row + 1).to_f64() * v.storey()
+        out.push(between((-inner + 0.004, inner - 0.004), (v.edge(), back - 0.006), (z, z + v.shelf), 0.001, .Shelf))
+        out.push(between((-inner + 0.004, inner - 0.004), (v.edge() - 0.004, v.edge()), (z - 0.010, z + v.shelf + 0.004), 0.001, .Bright))
+        // A low rail each side of a lane keeps the packs in it.
+        for column in 0..=v.columns {
+            let x: f64 = p.left + column.to_f64() * p.wide() / v.columns.to_f64()
+            if column > 0 && column < v.columns { out.push(between((x - 0.002, x + 0.002), (v.edge(), back - 0.010), (z + v.shelf, z + v.shelf + 0.030), 0.0005, .Bright)) }
+        }
+    }
+    // The bin, which is dark, with a slope at the back for what falls to come down.
+    let far: f64 = v.bin
+    out.push(between((-inner, inner), (0.024, far), (sill - 0.012, sill), 0.0, .Dark))
+    out.push(between((-inner, inner), (far, far + 0.010), (sill, foot), 0.0, .Dark))
+    out.push(between((-inner, inner), (v.edge() + 0.010, far), (v.brow() + 0.030, v.brow() + 0.040), 0.0, .Dark))
+    out
+}
+
+/// The lamps, none of which is seen: they light the case from behind its rim, and the bin from over its mouth.
+pub fn Vendor.lamps(v: Vendor) -> Vec<Lamp> {
+    let (p, l): (Pane, Lights) = (v.pane(), v.lights)
+    let (mid, half): (f64, f64) = ((p.foot + p.top) * 0.5, p.tall() * 0.5 - 0.01)
+    let (c, s): (f64, f64) = (0.8 * l.strip * 0.5, 0.6 * l.strip * 0.5)
+    let up: solids.V3 = solids.v3(0.0, 0.0, half)
+    [
+        // Each looks back and in.
+        Lamp { at: solids.v3(p.left - 0.018, 0.040, mid), a: solids.v3(-c, s, 0.0), b: up, bright: l.sides, reach: .Case }
+        Lamp { at: solids.v3(p.right + 0.018, 0.040, mid), a: solids.v3(-c, -s, 0.0), b: up, bright: l.sides, reach: .Case }
+        Lamp { at: solids.v3(0.0, 0.046, p.top + 0.018), a: solids.v3(p.wide() * 0.5, 0.0, 0.0), b: solids.v3(0.0, -c, -s), bright: l.top, reach: .Case }
+        Lamp { at: solids.v3(0.0, 0.050, v.brow() + 0.004), a: solids.v3(p.wide() * 0.46, 0.0, 0.0), b: solids.v3(0.0, -0.012, 0.0), bright: l.bin, reach: .Bin }
+    ]
+}
+
+/// Everything that is wrong with it. A machine with any of these is not to be drawn.
+pub fn Vendor.faults(v: Vendor) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    let k: Packet = v.packet
+    if k.tall + v.shelf + 0.016 > v.storey() { out.push(.PackTooTall) }
+    if k.wide + 0.03 > v.pane().wide() / v.columns.to_f64() { out.push(.PackTooWide) }
+    // With room at the back for the one that takes the place of one sold.
+    if v.spot(0, 0, v.lane).y + k.thick > v.deep - v.sheet - 0.006 { out.push(.LaneTooLong) }
+    // It turns over a little as it goes, so it wants more room than it is thick.
+    if v.falls < k.thick * 2.5 { out.push(.CannotFall) }
+    let (s, c) = std.f64.sin_cos(v.rests)
+    if k.tall * c + k.thick * s > v.mouth { out.push(.MouthTooLow) }
+    if v.fallen().foot.y + k.tall * s + k.thick > v.bin { out.push(.BinTooShallow) }
+    out
+}
