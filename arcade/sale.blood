@@ -1,0 +1,104 @@
+namespace arcade.core
+
+// What the vending machine does. A pack that is paid for is pushed off the front of its shelf, falls behind the
+// glass, lands on its foot in the bin and tips back. Packs are counted from the first one ever sold, and the
+// count alone says which lane each came from, so nothing about the machine has to be remembered.
+
+/// How a pack is sold. By eye, but for the pull, which is what it is on Earth.
+@derive(Copy)
+pub struct Sale {
+    /// Seconds to push one off its shelf, how high it is lifted over the edge on the way, and how far behind the
+    /// machine's front it then goes down.
+    pub slides: f64 = 0.46
+    pub hop: f64 = 0.007
+    pub clear: f64 = 0.055
+    pub pull: f64 = 9.81
+    /// How far it leans by the time it lands, radians, which is what it tips over from.
+    pub leans: f64 = 0.10
+    /// How far it comes back up off what it falls against, radians, and for how long.
+    pub knock: f64 = 0.09
+    pub knocks: f64 = 0.17
+    /// Seconds into being pushed that the next one gets when it is only pointed at, and how far the one in the bin
+    /// sits up for the same.
+    pub stirs: f64 = 0.10
+    pub sits: f64 = 0.10
+    /// How far in the button goes, and for how long.
+    pub presses: f64 = 0.008
+    pub pressed: f64 = 0.16
+}
+
+/// What can be pressed on it.
+@derive(Copy, Eq)
+pub enum Touch { Glass, Button, Bin }
+
+/// What is at a place on its front.
+pub fn Vendor.touched(v: Vendor, x: f64, z: f64) -> Option<Touch> {
+    let q: Button = v.button()
+    // A little more than the button itself, for a thumb.
+    if std.f64.hypot(x - q.at.x, z - q.at.z) < q.radius * 1.5 { return .Some(.Button) }
+    let (p, m): (Pane, Pane) = (v.pane(), v.opening())
+    if x < p.left || x > p.right { return .None }
+    if z > p.foot && z < p.top { return .Some(.Glass) }
+    if z > m.foot && z < m.top { return .Some(.Bin) }
+    .None
+}
+
+/// How many lanes there are, and which of them the pack sold after `n` others comes from: along the bottom row
+/// first, then the next one up.
+pub fn Vendor.lanes(v: Vendor) -> u64 { v.rows * v.columns }
+pub fn Vendor.serves(v: Vendor, n: u64) -> u64 { (v.rows - 1 - n / v.columns % v.rows) * v.columns + n % v.columns }
+
+/// How many of the first `n` sold came from a lane.
+pub fn Vendor.sold(v: Vendor, which: u64, n: u64) -> u64 {
+    let turn: u64 = (v.rows - 1 - which / v.columns) * v.columns + which % v.columns
+    (n + v.lanes() - 1 - turn) / v.lanes()
+}
+
+/// From nothing to one, starting and stopping gently.
+fn eased(k: f64) -> f64 { let c: f64 = std.num.clamp(k, 0.0, 1.0); c * c * (3.0 - 2.0 * c) }
+
+/// Where the pack sold after `n` others stands before it is, and how it lies in the end.
+fn Vendor.starts(v: Vendor, n: u64) -> Stock {
+    let which: u64 = v.serves(n)
+    Stock { foot: v.spot(which % v.columns, which / v.columns, 0), lean: 0.0, which, behind: 0, own: v.sold(which, n) }
+}
+pub fn Vendor.lies(v: Vendor, n: u64) -> Stock {
+    let s: Stock = v.starts(n)
+    Stock { foot: solids.v3(s.foot.x, v.sale.clear, v.sill() + 0.004), lean: v.rests, ..s }
+}
+
+/// Seconds one falls for, and then tips back for, as a plank does that is let go of.
+fn Vendor.falling(v: Vendor, n: u64) -> f64 { std.f64.sqrt(2.0 * (v.starts(n).foot.z - v.lies(n).foot.z) / v.sale.pull) }
+fn Vendor.plank(v: Vendor) -> f64 { std.f64.sqrt(2.0 * v.packet.tall / (3.0 * v.sale.pull)) }
+fn Vendor.tipping(v: Vendor) -> f64 {
+    let r: f64 = v.rests / v.sale.leans
+    v.plank() * std.f64.ln(r + std.f64.sqrt(r * r - 1.0))
+}
+
+/// Seconds from when one is paid for until it lies still.
+pub fn Vendor.takes(v: Vendor, n: u64) -> f64 { v.sale.slides + v.falling(n) + v.tipping() + v.sale.knocks }
+
+/// The pack sold after `n` others, `t` seconds after it was paid for.
+pub fn Vendor.goes(v: Vendor, n: u64, t: f64) -> Stock {
+    let (a, z, s): (Stock, Stock, Sale) = (v.starts(n), v.lies(n), v.sale)
+    if t < s.slides {
+        let k: f64 = std.num.max(t / s.slides, 0.0)
+        return Stock { foot: solids.v3(a.foot.x, a.foot.y + (s.clear - a.foot.y) * eased(k), a.foot.z + s.hop * std.f64.sin(k * std.f64.PI)), ..a }
+    }
+    let down: f64 = v.falling(n)
+    let fell: f64 = t - s.slides
+    if fell < down { return Stock { foot: solids.v3(a.foot.x, s.clear, a.foot.z - 0.5 * s.pull * fell * fell), lean: s.leans * fell * fell / (down * down), ..a } }
+    let tips: f64 = fell - down
+    if tips < v.tipping() { let k: f64 = std.f64.exp(tips / v.plank()); return Stock { lean: std.num.min(s.leans * 0.5 * (k + 1.0 / k), v.rests), ..z } }
+    let k: f64 = std.num.min((tips - v.tipping()) / s.knocks, 1.0)
+    Stock { lean: v.rests - s.knock * 4.0 * k * (1.0 - k), ..z }
+}
+
+/// How far back of where it belongs a lane is, `t` seconds after its front one was paid for. It waits for that one
+/// to be out of the way.
+pub fn Vendor.lags(v: Vendor, t: f64) -> f64 { v.apart * (1.0 - eased(t / v.sale.slides - 0.6)) }
+
+/// What stands in a lane that so many have been sold from.
+pub fn Vendor.lane_of(v: Vendor, which: u64, sold: u64) -> Vec<Stock> {
+    [Stock { foot: v.spot(which % v.columns, which / v.columns, i), lean: 0.0, which, behind: i, own: sold + i } for i in 0..v.lane]
+}

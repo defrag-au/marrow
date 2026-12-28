@@ -1,0 +1,53 @@
+namespace arcade.core
+
+test "the machine as it comes has nothing wrong with it" {
+    assert (Vendor {}).faults().is_empty()
+}
+
+test "each thing that can be wrong with a machine is found" {
+    let v: Vendor = Vendor {}
+    assert Vendor { rows: 4, ..v }.faults().contains(.PackTooTall)
+    assert Vendor { columns: 5, ..v }.faults().contains(.PackTooWide)
+    assert Vendor { lane: 9, ..v }.faults().contains(.LaneTooLong)
+    assert Vendor { falls: 0.04, ..v }.faults().contains(.CannotFall)
+    assert Vendor { mouth: 0.18, ..v }.faults().contains(.MouthTooLow)
+    assert Vendor { bin: 0.20, ..v }.faults().contains(.BinTooShallow)
+}
+
+test "a bin is too shallow for packs that come down too far back in it" {
+    let v: Vendor = Vendor {}
+    let back: Vendor = Vendor { sale: Sale { clear: 0.10, ..v.sale }, ..v }
+    assert back.faults().contains(.BinTooShallow)
+    assert back.fallen().foot.y == back.lies(0).foot.y
+}
+
+test "every pack stands on a shelf, behind the glass and inside the case" {
+    let v: Vendor = Vendor {}
+    let p: Pane = v.pane()
+    let shelves: Vec<Block> = [b for b in v.blocks() if b.stuff == .Shelf]
+    let stock: Vec<Stock> = v.stock()
+    assert stock.len() == v.rows * v.columns * v.lane
+    for s in stock {
+        assert s.foot.x - v.packet.wide * 0.5 > p.left && s.foot.x + v.packet.wide * 0.5 < p.right
+        assert s.foot.z + v.packet.tall < p.top && s.foot.y - v.packet.thick * 0.5 > v.glass
+        let under: bool = false
+        for b in shelves { if std.f64.abs(b.middle.z + b.half.z - s.foot.z) < 1.0e-6 && s.foot.y > b.middle.y - b.half.y && s.foot.y < b.middle.y + b.half.y { under = true } }
+        assert under
+    }
+}
+
+test "every lamp in the case shines away from whoever is looking" {
+    for l in (Vendor {}).lamps() {
+        let way: solids.V3 = solids.cross(l.a, l.b)
+        assert match l.reach { .Case => way.y > 0.0, .Bin => way.z < 0.0 }
+    }
+}
+
+test "nothing sticks out of the slab but the button" {
+    let v: Vendor = Vendor {}
+    for b in v.blocks() {
+        assert std.f64.abs(b.middle.x) + b.half.x <= v.wide * 0.5 + 1.0e-9
+        assert b.middle.y - b.half.y >= -1.0e-9 && b.middle.y + b.half.y <= v.deep + 1.0e-9
+        assert b.middle.z - b.half.z >= -1.0e-9 && b.middle.z + b.half.z <= v.tall + 1.0e-9
+    }
+}

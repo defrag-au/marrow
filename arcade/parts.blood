@@ -1,0 +1,42 @@
+namespace arcade.core
+
+// What any of the machines is made of. x is to the right as it is looked at, y goes away from whoever is
+// looking and z is up. A machine stands on z = 0 with the middle of its front at nothing. Metres.
+
+/// What a surface is. Each renderer has its own idea of how these look.
+@derive(Copy, Eq)
+pub enum Stuff { Steel, Bright, Case, Shelf, Dark, Lime }
+
+/// A box with its edges eased, by its middle and half its size.
+@derive(Copy)
+pub struct Block { pub middle: solids.V3, pub half: solids.V3, pub ease: f64, pub stuff: Stuff }
+
+/// A block by where it begins and ends each way.
+pub fn between(x: (f64, f64), y: (f64, f64), z: (f64, f64), ease: f64, stuff: Stuff) -> Block {
+    Block { middle: solids.v3((x.0 + x.1) * 0.5, (y.0 + y.1) * 0.5, (z.0 + z.1) * 0.5), half: solids.v3((x.1 - x.0) * 0.5, (y.1 - y.0) * 0.5, (z.1 - z.0) * 0.5), ease, stuff }
+}
+
+/// The one thing that is pressed: a dome in a ring, looking at whoever is there.
+@derive(Copy)
+pub struct Button { pub at: solids.V3, pub radius: f64, pub proud: f64 }
+
+/// A pack, by the middle of its foot; how far it leans back, radians; which lane it is from, and how many are before
+/// it there; and its own number in that lane, from the first ever sold, which it keeps.
+@derive(Copy)
+pub struct Stock { pub foot: solids.V3, pub lean: f64, pub which: u64, pub behind: u64, pub own: u64 }
+
+/// Where a light reaches.
+@derive(Copy, Eq)
+pub enum Reach { Case, Bin }
+
+/// A flat light: its middle, half of it one way and the other, and how bright. It shines along `a` x `b`.
+@derive(Copy)
+pub struct Lamp { pub at: solids.V3, pub a: solids.V3, pub b: solids.V3, pub bright: f64, pub reach: Reach }
+
+/// A flat place to look through or to print on, facing whoever is looking: left, right, foot, top, and how
+/// far back.
+@derive(Copy)
+pub struct Pane { pub left: f64, pub right: f64, pub foot: f64, pub top: f64, pub back: f64 }
+
+pub fn Pane.wide(p: Pane) -> f64 { p.right - p.left }
+pub fn Pane.tall(p: Pane) -> f64 { p.top - p.foot }

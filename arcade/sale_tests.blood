@@ -1,0 +1,86 @@
+namespace arcade.core
+
+/// Whether any of a pack is inside anything of the machine's, or through its glass. A pack is thin at its ends.
+fn jams(v: Vendor, blocks: Vec<Block>, s: Stock) -> bool {
+    let (sn, c) = std.f64.sin_cos(s.lean)
+    let k: Packet = v.packet
+    for i in 0..=40u64 {
+        let h: f64 = k.tall * i.to_f64() / 40.0
+        let half: f64 = k.thick * 0.5 * std.num.min(std.num.min(h, k.tall - h) / 0.04, 1.0)
+        for side in [-1.0f64, 1.0] {
+            let (y, z): (f64, f64) = (s.foot.y + h * sn - side * half * c, s.foot.z + h * c + side * half * sn)
+            if y < v.glass { return true }
+            for b in blocks {
+                if std.f64.abs(s.foot.x - b.middle.x) > b.half.x + k.wide * 0.5 - 1.0e-6 { continue }
+                if std.f64.abs(y - b.middle.y) < b.half.y - 1.0e-6 && std.f64.abs(z - b.middle.z) < b.half.z - 1.0e-6 { return true }
+            }
+        }
+    }
+    false
+}
+
+test "a pack gets from every lane to the bin without going through anything" {
+    let v: Vendor = Vendor {}
+    let blocks: Vec<Block> = v.blocks()
+    for n in 0..v.lanes() {
+        let steps: u64 = (v.takes(n) / 0.004).to_u64() + 2
+        for i in 0..steps { assert !jams(v, blocks, v.goes(n, i.to_f64() * 0.004)) }
+    }
+    // One that went straight down off its shelf would be found.
+    assert jams(v, blocks, Stock { foot: solids.v3(0.0, 0.17, v.pane().foot + 0.20), ..v.goes(1, 0.0) })
+}
+
+test "a pack starts where it stood, ends where it lies, and never jumps" {
+    let v: Vendor = Vendor {}
+    for n in 0..v.lanes() {
+        let which: u64 = v.serves(n)
+        let stood: Stock = v.lane_of(which, v.sold(which, n))[0]
+        let was: Stock = v.goes(n, 0.0)
+        assert was.which == stood.which && was.own == stood.own
+        assert std.f64.abs(was.foot.y - stood.foot.y) + std.f64.abs(was.foot.z - stood.foot.z) < 1.0e-9
+        for i in 1..=900u64 {
+            let now: Stock = v.goes(n, i.to_f64() * 0.002)
+            // Nothing in there goes faster than a fall from the top of it.
+            assert std.f64.hypot(now.foot.y - was.foot.y, now.foot.z - was.foot.z) < 0.013
+            assert std.f64.abs(now.lean - was.lean) < 0.025
+            was = now
+        }
+        let (end, lies): (Stock, Stock) = (v.goes(n, v.takes(n)), v.lies(n))
+        assert std.f64.abs(end.foot.z - lies.foot.z) + std.f64.abs(end.lean - lies.lean) < 1.0e-9
+        assert v.takes(n) < 1.8
+    }
+}
+
+test "every lane is sold from in turn, and each pack keeps its own number" {
+    let v: Vendor = Vendor {}
+    let sold: Vec<u64> = [0 for _ in 0..v.lanes()]
+    for n in 0..40u64 {
+        for w in 0..v.lanes() { assert v.sold(w, n) == sold[w] }
+        let which: u64 = v.serves(n)
+        assert v.lies(n).own == sold[which]
+        sold[which] += 1
+        // The three in the bin are never on top of one another.
+        assert v.serves(n) % v.columns != v.serves(n + 1) % v.columns && v.serves(n) % v.columns != v.serves(n + 2) % v.columns
+    }
+}
+
+test "the lane moves up only once the one before is out of its way" {
+    let v: Vendor = Vendor {}
+    assert v.lags(0.0) == v.apart && v.lags(v.sale.slides * 1.6) == 0.0
+    for i in 0..=400u64 {
+        let t: f64 = i.to_f64() * 0.004
+        let gone: Stock = v.goes(0, t)
+        if gone.foot.z > v.pane().foot { assert v.spot(0, 0, 0).y + v.lags(t) - gone.foot.y > v.packet.thick }
+    }
+}
+
+test "the glass, the button and the bin are pressed where they are" {
+    let v: Vendor = Vendor {}
+    let q: Button = v.button()
+    assert v.touched(0.0, 1.2) == .Some(.Glass)
+    assert v.touched(q.at.x, q.at.z) == .Some(.Button)
+    assert v.touched(0.0, v.sill() + 0.1) == .Some(.Bin)
+    assert v.touched(0.0, v.brow() + v.band * 0.5) is .None
+    assert v.touched(0.0, 0.05) is .None
+    assert v.touched(0.6, 1.2) is .None
+}
