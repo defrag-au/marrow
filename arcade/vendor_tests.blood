@@ -14,6 +14,13 @@ test "each thing that can be wrong with a machine is found" {
     assert Vendor { bin: 0.20, ..v }.faults().contains(.BinTooShallow)
 }
 
+test "a bin is too shallow for packs that come down too far back in it" {
+    let v: Vendor = Vendor {}
+    let back: Vendor = Vendor { sale: Sale { clear: 0.10, ..v.sale }, ..v }
+    assert back.faults().contains(.BinTooShallow)
+    assert back.fallen().foot.y == back.lies(0).foot.y
+}
+
 test "every pack stands on a shelf, behind the glass and inside the case" {
     let v: Vendor = Vendor {}
     let p: Pane = v.pane()

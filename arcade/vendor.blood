@@ -88,7 +88,7 @@ pub fn Vendor.stock(v: Vendor) -> Vec<Stock> {
 }
 
 /// The one that has fallen, as it rests in the bin.
-pub fn Vendor.fallen(v: Vendor) -> Stock { Stock { foot: solids.v3(0.02, 0.055, v.sill() + 0.004), lean: v.rests, which: 40, behind: 0, own: 0 } }
+pub fn Vendor.fallen(v: Vendor) -> Stock { Stock { foot: solids.v3(0.02, v.sale.clear, v.sill() + 0.004), lean: v.rests, which: 40, behind: 0, own: 0 } }
 
 pub fn Vendor.button(v: Vendor) -> Button {
     let p: Pane = v.panel()
