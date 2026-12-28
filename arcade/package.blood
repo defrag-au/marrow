@@ -1,7 +1,7 @@
 /// Arcade machines as things: their sizes, what they are made of, what stands in them and how they are lit.
 /// It draws nothing and asks for nothing from its host, so that a window and a web page can both have them.
 Package {
-    name: "arcade-core"
+    name: "arcade.core"
     version: "0.1.0"
     caps: []
     deps: [
