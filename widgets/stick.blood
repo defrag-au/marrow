@@ -1,0 +1,63 @@
+namespace widgets
+
+// A stick for a thumb to walk with, on a screen that is touched. It keeps the finger that took hold of it, so that
+// another can do something else at the same time. Its host says where its middle is, gives it every finger before
+// anything else has it, and asks how far it is pushed.
+
+/// From its middle to its rim.
+pub const STICK: f32 = 52.0
+
+/// How far past the rim still takes hold, how far the knob goes, how big that is, and how much of a push is only a
+/// thumb at rest.
+const PAST: f32 = 16.0
+const GOES: f32 = 36.0
+const KNOB: f32 = 23.0
+const REST: f32 = 0.14
+
+pub struct Stick {
+    /// Where its middle is.
+    pub x: f32
+    pub y: f32
+    who: Option<u32>
+    /// Where the knob is, right and down, no further than 1 from the middle.
+    knob: (f32, f32)
+}
+
+pub fn Stick.new() -> Stick { Stick { x: 0.0, y: 0.0, who: .None, knob: (0.0, 0.0) } }
+
+/// Whether a finger has hold of it.
+pub fn Stick.held(s: Stick) -> bool { s.who is .Some(_) }
+
+pub fn Stick.let_go(mut s: Stick) { s.who = .None; s.knob = (0.0, 0.0) }
+
+/// A finger, by its number. True if it is this that it is for.
+pub fn Stick.touch(mut s: Stick, how: Touch, who: u32, x: f32, y: f32) -> bool {
+    let (dx, dy): (f32, f32) = (x - s.x, y - s.y)
+    let off: f32 = (dx * dx + dy * dy).sqrt()
+    if s.who is .Some(w) { if w != who { return false } } else {
+        if how != .Down || off > STICK + PAST { return false }
+        s.who = .Some(who)
+    }
+    if how == .Up { s.let_go(); return true }
+    let k: f32 = 1.0 / std.f32.max(off, GOES)
+    s.knob = (dx * k, dy * k)
+    true
+}
+
+/// How far it is pushed, right and up, no further than 1 altogether.
+pub fn Stick.push(s: Stick) -> (f32, f32) {
+    let far: f32 = (s.knob.0 * s.knob.0 + s.knob.1 * s.knob.1).sqrt()
+    if far <= REST { return (0.0, 0.0) }
+    let k: f32 = std.f32.min((far - REST) / (1.0 - REST), 1.0) / far
+    (s.knob.0 * k, -s.knob.1 * k)
+}
+
+pub fn Stick.drawn(s: Stick, mut to: Slate) {
+    let held: bool = s.held()
+    let r: Rect = rect(s.x - STICK, s.y - STICK, STICK * 2.0, STICK * 2.0)
+    to.fill(r, STICK, [0.09, 0.095, 0.105, if held { 0.46 } else { 0.32 }])
+    to.ring(r, STICK, 1.5, [1.0, 1.0, 1.0, if held { 0.60 } else { 0.38 }])
+    let k: Rect = rect(s.x + s.knob.0 * GOES - KNOB, s.y + s.knob.1 * GOES - KNOB, KNOB * 2.0, KNOB * 2.0)
+    to.shadow(k.moved(0.0, 3.0), KNOB, 10.0, [0.0, 0.0, 0.0, 0.30])
+    to.fill(k, KNOB, [0.97, 0.97, 0.96, if held { 0.95 } else { 0.72 }])
+}

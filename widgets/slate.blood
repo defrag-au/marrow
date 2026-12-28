@@ -1,0 +1,88 @@
+namespace widgets
+
+// What is to be drawn over the scene, in order, as numbers for a graphics card: `NUMBERS` to a piece, which `WGSL`
+// reads. Places are in the window's own points, across from the left and down from the top. Colours are as a screen
+// has them, red, green, blue and how solid, each from 0 to 1.
+
+pub const NUMBERS: u64 = 20
+
+@derive(Copy)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.has(r: Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+pub fn Rect.grown(r: Rect, by: f32) -> Rect { rect(r.x - by, r.y - by, r.w + by * 2.0, r.h + by * 2.0) }
+
+pub fn Rect.moved(r: Rect, x: f32, y: f32) -> Rect { rect(r.x + x, r.y + y, r.w, r.h) }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Middle, Right }
+
+/// How something is written: how tall its capitals are, how much bolder than the font, its colour, the widest it may
+/// be before it is cut short, and which side of the place it is given it goes.
+@derive(Copy)
+pub struct Hand { pub cap: f32, pub bold: f32 = 0.0, pub ink: [f32; 4], pub most: f32 = 100000.0, pub side: Side = .Left }
+
+pub struct Slate {
+    pub numbers: Vec<f32>
+    /// How much of whatever comes next shows, and what it is cut off at.
+    pub shows: f32
+    pub within: Rect
+}
+
+const ANYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
+
+pub fn Slate.new() -> Slate { Slate { numbers: [], shows: 1.0, within: ANYWHERE } }
+
+pub fn Slate.wiped(mut s: Slate) { s.numbers.clear(); s.shows = 1.0; s.within = ANYWHERE }
+
+pub fn Slate.anywhere(mut s: Slate) { s.within = ANYWHERE }
+
+pub fn Slate.pieces(s: Slate) -> u64 { s.numbers.len() / NUMBERS }
+
+fn Slate.piece(mut s: Slate, kind: f32, r: Rect, how: (f32, f32, f32), ink: [f32; 4], more: [f32; 4]) {
+    if s.shows <= 0.0 || ink[3] <= 0.0 { return }
+    let c: Rect = s.within
+    if r.x > c.x + c.w || r.y > c.y + c.h || r.x + r.w < c.x || r.y + r.h < c.y { return }
+    for n in [r.x, r.y, r.w, r.h, kind, how.0, how.1, how.2, ink[0], ink[1], ink[2], ink[3] * s.shows, more[0], more[1], more[2], more[3], c.x, c.y, c.x + c.w, c.y + c.h] { s.numbers.push(n) }
+}
+
+/// A pane of smoked glass. `frost` is how much it blurs what is behind it, from 0 to 1.
+pub fn Slate.glass(mut s: Slate, r: Rect, round: f32, tint: [f32; 4], frost: f32) { s.piece(0.0, r, (round, 0.0, 0.0), tint, [frost, 0.0, 0.0, 0.0]) }
+
+pub fn Slate.fill(mut s: Slate, r: Rect, round: f32, ink: [f32; 4]) { s.piece(1.0, r, (round, 0.0, 0.0), ink, [0.0; 4]) }
+
+/// The shadow of something, `soft` points deep.
+pub fn Slate.shadow(mut s: Slate, r: Rect, round: f32, soft: f32, ink: [f32; 4]) { s.piece(2.0, r, (round, soft, 0.0), ink, [0.0; 4]) }
+
+/// A line round the inside of something.
+pub fn Slate.ring(mut s: Slate, r: Rect, round: f32, thick: f32, ink: [f32; 4]) { s.piece(5.0, r, (round, thick, 0.0), ink, [0.0; 4]) }
+
+/// One of the project's pictures, which are square, by its number.
+pub fn Slate.picture(mut s: Slate, r: Rect, round: f32, which: u64, shows: f32) { s.piece(4.0, r, (round, 0.0, 0.0), [1.0, 1.0, 1.0, shows], [which.to_f32(), 0.0, 0.0, 0.0]) }
+
+/// Words, with the foot of their capitals at `y`. Gives how wide they came out.
+pub fn Slate.write(mut s: Slate, l: Lettering, words: str, x: f32, y: f32, h: Hand) -> f32 {
+    let whole: f32 = l.wide(words, h.cap)
+    let short: bool = whole > h.most
+    let end: f32 = if short { h.most - l.wide("…", h.cap) } else { h.most + h.cap }
+    let wide: f32 = std.f32.min(whole, h.most)
+    let pen: f32 = match h.side { .Left => x, .Middle => x - wide * 0.5, .Right => x - wide }
+    let from: f32 = pen
+    for c: u32 in words.chars() {
+        let step: f32 = (if l.letter(c) is .Some(g) { g.wide } else { l.gap }) * h.cap
+        if short && pen - from + step > end { break }
+        s.letter(l, c, pen, y, h)
+        pen += step
+    }
+    if short { s.letter(l, 0x2026, pen, y, h) }
+    wide
+}
+
+fn Slate.letter(mut s: Slate, l: Lettering, code: u32, x: f32, y: f32, h: Hand) {
+    let .Some(g) = l.letter(code) else { return }
+    let k: f32 = h.cap / FINE
+    s.piece(3.0, rect(x + g.left * h.cap, y - g.top * h.cap, g.w * k, g.h * k), (h.bold, k, 0.0), h.ink, [g.x, g.y, g.w, g.h])
+}

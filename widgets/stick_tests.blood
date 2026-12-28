@@ -1,0 +1,34 @@
+namespace widgets
+
+fn placed() -> Stick { let s = Stick.new(); s.x = 100.0; s.y = 500.0; s }
+
+test "a stick is pushed the way the thumb goes, and no further than it can be" {
+    let s = placed()
+    assert s.touch(.Down, 4, 100.0, 500.0) && s.held()
+    assert s.push() == (0.0, 0.0)
+    // Up the screen is ahead.
+    assert s.touch(.Move, 4, 100.0, 500.0 - GOES)
+    let (right, up) = s.push()
+    assert right.abs() < 0.001 && (up - 1.0).abs() < 0.001
+    // A thumb that has gone a long way off still has hold of it.
+    assert s.touch(.Move, 4, 900.0, 1300.0)
+    let (r, u) = s.push()
+    assert (r - 0.7071).abs() < 0.001 && (u + 0.7071).abs() < 0.001
+    // Less of a push is slower.
+    assert s.touch(.Move, 4, 100.0 + GOES * 0.5, 500.0)
+    assert s.push().0 > 0.2 && s.push().0 < 0.6
+    assert s.touch(.Up, 4, 100.0, 460.0) && !s.held()
+    assert s.push() == (0.0, 0.0)
+}
+
+test "a stick only minds the finger that took hold of it" {
+    let s = placed()
+    // One that starts elsewhere is not for it, even if it comes across it.
+    assert !s.touch(.Down, 1, 300.0, 200.0) && !s.touch(.Move, 1, 100.0, 470.0) && !s.held()
+    assert s.touch(.Down, 2, 100.0, 470.0)
+    let was = s.push()
+    assert !s.touch(.Move, 1, 300.0, 200.0) && !s.touch(.Down, 3, 100.0, 520.0) && !s.touch(.Up, 1, 300.0, 200.0)
+    assert s.held() && s.push() == was
+    s.let_go()
+    assert !s.held() && !s.touch(.Move, 2, 100.0, 460.0)
+}

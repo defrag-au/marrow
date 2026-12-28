@@ -12,8 +12,9 @@ Named for where blood is made.
 | `cards` | Trading cards to hold up to the light: a card's shape and curl, how it moves on springs and leans after a pointer, whether the pointer is on it, the lamps, and a Metal shader for four kinds of foil |
 | `prints` | Printing those cards: a TrueType reader, paper that knows where its foil is, a figure cut off a flat ground, and a card's face and back laid out from a picture and some words |
 | `power` | Sharing out power that may run short: loads in priority order, batteries, and a grid that cuts the least important load first and brings it back slowly |
+| `widgets` | Things to press and read, laid over a scene your project draws: lettering from a TrueType font, panes of smoked glass, a meter of how fast it is all going, and a tray for finding and doing things |
 
-`easel`, `solids`, `cards`, `prints` and `power` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `cards`, `prints`, `power` and `widgets` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh
@@ -58,6 +59,20 @@ for every frame. Your project has the window, the textures and the Metal calls.
   `cards.METAL` in front of your own shaders, as it has the `#include` lines. Then call `card_shaded` in
   your fragment shader. What it needs of the textures is said above `METAL` in `cards/metal.blood`.
   `cards.WGSL` is the same shader for WebGPU, so that a web page can draw them too.
+
+## Widgets
+
+They have no window and no page of their own. Each draws itself into a `widgets.Slate`, a list of
+numbers, and your project hands that to the graphics card with the shader in `widgets.WGSL`. What the
+shader needs of your scene, so that the glass can blur it, is said above it.
+
+- **Letters.** Hand `prints.Font.read` a font, and `widgets.Lettering.new` makes the sheet of letters.
+- **Meter.** `count` a frame, with whatever you want its time divided into, and it is `drawn`.
+- **Stick.** For a thumb to walk with. Set where its middle is, give it every finger's `touch` before
+  anything else has it, and `push` is how far it is pushed, right and up.
+- **Tray.** Whenever `stale`, look at `path` and `query` and hand it what there is to offer with
+  `offered`. `take` and `touch` give back the id of what was taken. Where `field` says, put something
+  that can be typed in, and tell the tray what is `typed`; a page has the browser's own text box, unseen.
 
 ## Patterns
 

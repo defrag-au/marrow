@@ -1,0 +1,11 @@
+/// Things to press and read that are laid over a scene the project draws: lettering, panes of glass that blur
+/// what is behind them, a meter of how fast it is all going, and a tray for finding and doing things. It asks for
+/// nothing from its host, which hands it the font and draws what it lists.
+Package {
+    name: "widgets"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "prints", caps: [] }
+    ]
+}

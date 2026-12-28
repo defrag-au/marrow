@@ -1,0 +1,118 @@
+namespace widgets
+
+/// How a graphics card draws a `Slate`, in the language browsers have for WebGPU: `widget_vs` for six corners of each
+/// piece, whose numbers are five `vec4f` at locations 0 to 4, and `widget_fs`, for a target with colours as a screen
+/// has them, blended `one` and `one-minus-src-alpha`.
+///
+/// The project declares, at any group and binding, `var widget_smooth: sampler;` (linear, with levels),
+/// `var widget_letters: texture_2d<f32>;` from `Lettering.dots`, and
+/// `var widget_pictures: texture_2d_array<f32>;` with all its levels. It also writes two functions:
+/// `fn widget_window() -> vec3f`, how wide and tall the window is in points and how many dots there are to one, and
+/// `fn widget_behind(uv: vec2f, level: f32) -> vec3f`, the scene as the screen shows it, blurred so many times over.
+/// `widget_blurred` is a help with that.
+pub const WGSL: str = r#"
+struct WidgetPiece {
+    @builtin(position) dot_: vec4f,
+    @location(0) at: vec2f,
+    @location(1) @interpolate(flat) rect: vec4f,
+    @location(2) @interpolate(flat) how: vec4f,     // the kind, how round, and two that depend on the kind
+    @location(3) @interpolate(flat) ink: vec4f,
+    @location(4) @interpolate(flat) more: vec4f,
+    @location(5) @interpolate(flat) within: vec4f,
+}
+
+@vertex fn widget_vs(@builtin(vertex_index) i: u32, @location(0) rect: vec4f, @location(1) how: vec4f, @location(2) ink: vec4f, @location(3) more: vec4f, @location(4) within: vec4f) -> WidgetPiece {
+    let on = vec2f(f32(i == 1u || i == 2u || i == 4u), f32(i == 2u || i == 4u || i == 5u));
+    // A shadow goes out past what it is of, and an edge needs a little room to be smooth in.
+    let out = select(1.0, how.z * 1.5, how.x == 2.0);
+    let grown = select(out, 0.0, how.x == 3.0);
+    let at = rect.xy - grown + (rect.zw + grown * 2.0) * on;
+    let q = at / widget_window().xy * 2.0 - 1.0;
+    return WidgetPiece(vec4f(q.x, -q.y, 0.0, 1.0), at, rect, how, ink, more, within);
+}
+
+// How far a place is outside a box with round corners, in points.
+fn widget_off(at: vec2f, rect: vec4f, round: f32) -> f32 {
+    let half = rect.zw * 0.5;
+    let r = min(round, min(half.x, half.y));
+    let q = abs(at - rect.xy - half) - half + r;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// One level of a picture smaller copies of which are kept, without the squares that would show.
+fn widget_spread(t: texture_2d<f32>, uv: vec2f, level: f32) -> vec3f {
+    let size = vec2f(textureDimensions(t, u32(level)));
+    let p = uv * size - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let a = f * f * f / 6.0;
+    let b = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    let g = 1.0 - f;
+    let d = g * g * g / 6.0;
+    let c = 1.0 - a - b - d;
+    let low = d + c;
+    let high = b + a;
+    let u = (i - 0.5 + c / low) / size;
+    let v = (i + 1.5 + a / high) / size;
+    return (textureSampleLevel(t, widget_smooth, vec2f(u.x, u.y), level).rgb * low.x + textureSampleLevel(t, widget_smooth, vec2f(v.x, u.y), level).rgb * high.x) * low.y
+        + (textureSampleLevel(t, widget_smooth, vec2f(u.x, v.y), level).rgb * low.x + textureSampleLevel(t, widget_smooth, vec2f(v.x, v.y), level).rgb * high.x) * high.y;
+}
+
+fn widget_blurred(t: texture_2d<f32>, uv: vec2f, level: f32) -> vec3f {
+    let l = clamp(level, 0.0, f32(textureNumLevels(t) - 1u));
+    return mix(widget_spread(t, uv, floor(l)), widget_spread(t, uv, ceil(l)), fract(l));
+}
+
+fn widget_chance(p: vec2f) -> f32 { return fract(sin(dot(floor(p), vec2f(12.9898, 78.233))) * 43758.547); }
+
+fn widget_glass(p: WidgetPiece, off: f32) -> vec3f {
+    let window = widget_window();
+    let e = vec2f(0.5, 0.0);
+    let slope = vec2f(widget_off(p.at + e.xy, p.rect, p.how.y) - widget_off(p.at - e.xy, p.rect, p.how.y), widget_off(p.at + e.yx, p.rect, p.how.y) - widget_off(p.at - e.yx, p.rect, p.how.y));
+    let n = slope / max(length(slope), 0.001);
+    let deep = max(-off, 0.0);
+    // Its edge is rounded, and bends what is behind it.
+    let bent = pow(1.0 - clamp(deep / 14.0, 0.0, 1.0), 2.0);
+    let uv = (p.at - n * bent * 26.0) / window.xy;
+    var c = widget_behind(clamp(uv, vec2f(0.001), vec2f(0.999)), 3.5 * p.more.x);
+    // Smoke takes more from what is dim than from what is bright, and leaves colours stronger.
+    let light = dot(c, vec3f(0.30, 0.59, 0.11));
+    c = max(mix(vec3f(light), c, 1.0 + 0.7 * p.more.x), vec3f(0.0));
+    c = c * p.ink.rgb * mix(1.0, 0.62 + 0.38 * light, p.more.x) + 0.018 * p.more.x;
+    c += (widget_chance(p.dot_.xy) - 0.5) * 0.012;
+    // Light from above catches the edge, and a little comes through to the far one.
+    let toward = vec2f(-0.45, -0.89);
+    let line = 1.0 - clamp(abs(deep - 0.75) * 1.1, 0.0, 1.0);
+    let lit = dot(n, toward);
+    c += line * (0.07 + 0.42 * pow(max(lit, 0.0), 1.5) + 0.16 * pow(max(-lit, 0.0), 2.0));
+    c += bent * bent * 0.05 * max(lit, 0.0);
+    let down = (p.at.y - p.rect.y) / p.rect.w;
+    c += 0.045 * pow(1.0 - clamp(down, 0.0, 1.0), 4.0);
+    return c;
+}
+
+@fragment fn widget_fs(p: WidgetPiece) -> @location(0) vec4f {
+    let dense = widget_window().z;
+    let kind = i32(p.how.x + 0.5);
+    let off = widget_off(p.at, p.rect, p.how.y);
+    var a = clamp(0.5 - off * dense, 0.0, 1.0);
+    var c = p.ink.rgb;
+    if kind == 0 { c = widget_glass(p, off); }
+    if kind == 2 { let k = clamp(0.5 - off / (p.how.z * 2.0), 0.0, 1.0); a = k * k * (3.0 - 2.0 * k); }
+    if kind == 3 {
+        let spot = p.more.xy + (p.at - p.rect.xy) / p.rect.zw * p.more.zw;
+        let d = textureSampleLevel(widget_letters, widget_smooth, spot /vec2f(textureDimensions(widget_letters)), 0.0).r;
+        // How far inside it is, in dots of the screen.
+        a = clamp(((d - 0.502) * 2.0 * 5.0 * p.how.z + p.how.y) * dense + 0.5, 0.0, 1.0);
+    }
+    if kind == 4 {
+        let size = f32(textureDimensions(widget_pictures).x);
+        c = textureSampleLevel(widget_pictures, widget_smooth, (p.at - p.rect.xy) / p.rect.zw, i32(p.more.x + 0.5), max(log2(size / (p.rect.z * dense)), 0.0)).rgb;
+        c = select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308));
+    }
+    if kind == 5 { a *= clamp(off * dense + p.how.z * dense + 0.5, 0.0, 1.0); }
+    let edge = min(min(p.at.x - p.within.x, p.within.z - p.at.x), min(p.at.y - p.within.y, p.within.w - p.at.y));
+    a *= p.ink.a * clamp(edge / 8.0, 0.0, 1.0);
+    return vec4f(c * a, a);
+}
+"#
