@@ -1,0 +1,10 @@
+namespace widgets
+
+test "a chip is as wide as what it says, and says where it is" {
+    let (l, s): (Lettering, Slate) = (plain(), Slate.new())
+    let c = Chip { label: "Four", note: "", lamp: WHITE }
+    let r: Rect = c.drawn(l, mut s, 10.0, 20.0, false)
+    assert (r.w - (54.0 + 4.0 * 0.8 * 9.5)).abs() < 0.01 && r.has(12.0, 22.0) && !r.has(12.0, 20.0 + CHIP)
+    c.note = "2"
+    assert c.wide(l) > r.w
+}

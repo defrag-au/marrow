@@ -1,0 +1,93 @@
+namespace widgets
+
+// How fast it is all going, for whoever is making it faster: how many frames there were in the last while, a line
+// for each of the latest, and what they were spent on.
+
+/// Something a frame spends time on, and how long it took, in milliseconds.
+pub struct Spent { pub what: str, pub ms: f64 }
+
+/// How many milliseconds of frames are counted before what is said changes, and how many frames are drawn.
+const COUNTS: f64 = 500.0
+const LINES: u64 = 60
+
+pub struct Meter {
+    pub open: bool
+    frames: f64
+    ms: f64
+    worst: f64
+    sums: Vec<Spent>
+    /// The latest frames, the oldest first, and the quickest of late, which is the screen's own beat.
+    lines: Vec<f64>
+    beat: f64
+    fps: u64
+    slowest: f64
+    pub parts: Vec<Spent>
+    size: (u32, u32)
+}
+
+pub fn Meter.new() -> Meter { Meter { open: true, frames: 0.0, ms: 0.0, worst: 0.0, sums: [], lines: [], beat: 1000.0, fps: 0, slowest: 0.0, parts: [], size: (0, 0) } }
+
+/// A number to one place.
+fn tenth(x: f64) -> str { let n: u64 = (x * 10.0 + 0.5).to_u64(); "${n / 10}.${n % 10}" }
+
+/// Counts a frame: how long since the one before, what it spent, always the same things in the same order, and how
+/// many dots it had.
+pub fn Meter.count(mut m: Meter, ms: f64, spent: Vec<Spent>, size: (u32, u32)) {
+    if m.lines.len() >= LINES { m.lines = [m.lines[i] for i in m.lines.len() + 1 - LINES..m.lines.len()] }
+    m.lines.push(ms)
+    m.frames += 1.0
+    m.ms += ms
+    m.worst = std.num.max(m.worst, ms)
+    if m.sums.len() != spent.len() { m.sums = [Spent { what: s.what.clone(), ms: 0.0 } for s in spent] }
+    for i in 0..spent.len() { m.sums[i].ms += spent[i].ms }
+    m.size = size
+    if m.ms < COUNTS { return }
+    m.fps = (m.frames * 1000.0 / m.ms + 0.5).to_u64()
+    m.beat = std.num.min(m.beat, m.ms / m.frames)
+    m.slowest = m.worst
+    m.parts = [Spent { what: s.what.clone(), ms: s.ms / m.frames } for s in m.sums]
+    m.sums = []
+    m.frames = 0.0
+    m.ms = 0.0
+    m.worst = 0.0
+}
+
+/// How big it is.
+pub fn Meter.size(m: Meter) -> (f32, f32) { (216.0, 88.0 + 16.0 * m.parts.len().to_f32()) }
+
+pub fn Meter.drawn(m: Meter, l: Lettering, mut s: Slate, x: f32, y: f32) {
+    if !m.open || m.fps == 0 { return }
+    let (w, h) = m.size()
+    let r: Rect = rect(x, y, w, h)
+    s.shadow(r.moved(0.0, 6.0), 12.0, 18.0, [0.0, 0.0, 0.0, 0.30])
+    s.glass(r, 12.0, SMOKE, 1.0)
+    let big: f32 = s.write(l, "${m.fps}", x + 16.0, y + 35.0, Hand { cap: 19.0, bold: 0.25, ink: WHITE })
+    let _ = s.write(l, "fps", x + 16.0 + big + 6.0, y + 35.0, Hand { cap: 8.5, ink: QUIET })
+    let _ = s.write(l, "slowest ${tenth(m.slowest)}", x + w - 16.0, y + 24.5, Hand { cap: 7.5, ink: QUIET, side: .Right })
+    let _ = s.write(l, "${m.size.0} × ${m.size.1}", x + w - 16.0, y + 38.5, Hand { cap: 7.5, ink: QUIET, side: .Right })
+    // A frame that came on time is a short pale line, and a late one is tall and warm.
+    let step: f32 = (w - 32.0) / LINES.to_f32()
+    for i in 0..m.lines.len() {
+        let over: f64 = m.lines[i] / std.num.max(m.beat, 1.0)
+        let tall: f32 = std.f32.clamp(over.to_f32() * 6.5, 2.0, 22.0)
+        s.fill(rect(x + 16.0 + step * (LINES - m.lines.len() + i).to_f32(), y + 70.0 - tall, step - 1.1, tall), 0.6, if over < 1.5 { [1.0, 1.0, 1.0, 0.42] } else { WARM })
+    }
+    for i in 0..m.parts.len() {
+        let line: f32 = y + 89.0 + 16.0 * i.to_f32()
+        let _ = s.write(l, m.parts[i].what, x + 16.0, line, Hand { cap: 7.5, ink: QUIET })
+        let _ = s.write(l, "${tenth(m.parts[i].ms)} ms", x + w - 16.0, line, Hand { cap: 7.5, ink: WHITE, side: .Right })
+    }
+}
+
+test "the meter says how many frames there were in a second, which was the slowest, and what they were spent on" {
+    let m = Meter.new()
+    let spent: Vec<Spent> = [Spent { what: "script", ms: 1.0 }, Spent { what: "rooms", ms: 3.0 }]
+    for _ in 0..48u64 { m.count(10.0, spent, (800, 600)) }
+    assert m.fps == 0 && m.parts.is_empty()
+    m.count(20.0, spent, (800, 600))
+    assert m.fps == 98 && m.slowest == 20.0
+    assert m.parts.len() == 2 && m.parts[1].what == "rooms" && (m.parts[1].ms - 3.0).abs() < 0.001
+    // It starts again from nothing, and never keeps more frames than it draws.
+    for _ in 0..200u64 { m.count(5.0, spent, (800, 600)) }
+    assert m.fps == 200 && m.slowest == 5.0 && m.lines.len() == LINES
+}

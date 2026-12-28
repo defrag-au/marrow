@@ -1,0 +1,113 @@
+namespace widgets
+
+// A font made ready for a graphics card. Each letter is kept once, as how far every dot is from its edge, so that it
+// is sharp at any size and can be made a little bolder. Sizes are the height of a capital.
+
+/// What can be written. Anything else is left as a gap.
+const LETTERS: str = r#"!#$%&"'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~£©®°±·×÷¿¡ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ–—‘’“”…←→↑↓›‹"#
+
+/// How many dots tall a capital is on the sheet, how far from an edge is told apart, in dots, and how wide the
+/// sheet is.
+pub const FINE: f32 = 30.0
+pub const REACH: f32 = 5.0
+pub const SHEET: u64 = 1024
+
+@derive(Copy)
+pub struct Letter {
+    code: u32
+    /// Where it is on the sheet, in dots.
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Where that goes, from the pen and up from the line, and how far the pen goes on. A capital is 1.
+    left: f32
+    top: f32
+    pub wide: f32
+}
+
+pub struct Lettering {
+    letters: Vec<Letter>
+    /// Where each of the first 256 is in `letters`, or none.
+    first: Vec<Option<u64>>
+    gap: f32
+    /// How tall the sheet is, and its dots, a byte each: 128 is the very edge, and more is inside.
+    pub tall: u64
+    pub dots: Vec<u8>
+}
+
+/// How far a place is outside a shape; less than nought is in it.
+fn off(edges: Vec<prints.Edge>, x: f32, y: f32) -> f32 {
+    let (near, turns): (f32, i64) = (1.0e12, 0)
+    for e in edges {
+        let (ax, ay, bx, by) = (e.from.0, e.from.1, e.to.0, e.to.1)
+        let (dx, dy): (f32, f32) = (bx - ax, by - ay)
+        let long: f32 = dx * dx + dy * dy
+        if long > 0.0 {
+            let t: f32 = std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / long, 0.0, 1.0)
+            let (ox, oy): (f32, f32) = (x - ax - dx * t, y - ay - dy * t)
+            near = std.f32.min(near, ox * ox + oy * oy)
+        }
+        // How many times the edge goes round it.
+        let side: f32 = dx * (y - ay) - (x - ax) * dy
+        if ay <= y { if by > y && side > 0.0 { turns = turns + 1 } } else if by <= y && side < 0.0 { turns = turns - 1 }
+    }
+    if turns != 0 { -near.sqrt() } else { near.sqrt() }
+}
+
+/// How many bytes a letter that starts with this one takes.
+fn bytes_of(b: u8) -> u64 { if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 } }
+
+pub fn Lettering.new(f: prints.Font) -> Lettering {
+    let high: f32 = 0.0
+    for e in f.line("H").0 { high = std.f32.max(high, e.to.1) }
+    let k: f32 = if high > 0.0 { 1.0 / high } else { 1.0 }
+    let l = Lettering { letters: [], first: [.None for _ in 0..256u64], gap: f.line(" ").1 * k, tall: 0, dots: [] }
+    let (x, y, row): (u64, u64, u64) = (0, 0, 0)
+    let edge: f32 = REACH / FINE
+    let at: u64 = 0
+    for code: u32 in LETTERS.chars() {
+        let n: u64 = bytes_of(LETTERS.byte(at))
+        let (raw, wide) = f.line(LETTERS[at..at + n])
+        at += n
+        if raw.is_empty() { continue }
+        let edges: Vec<prints.Edge> = [prints.Edge { from: (e.from.0 * k, e.from.1 * k), to: (e.to.0 * k, e.to.1 * k) } for e in raw]
+        let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1.0e9, 1.0e9, -1.0e9, -1.0e9)
+        for e in edges { x0 = std.f32.min(x0, e.to.0); y0 = std.f32.min(y0, e.to.1); x1 = std.f32.max(x1, e.to.0); y1 = std.f32.max(y1, e.to.1) }
+        let (w, h): (u64, u64) = (((x1 - x0 + edge * 2.0) * FINE).ceil().to_u64() + 1, ((y1 - y0 + edge * 2.0) * FINE).ceil().to_u64() + 1)
+        if x + w > SHEET { x = 0; y += row; row = 0 }
+        row = std.num.max(row, h)
+        while l.dots.len() < (y + row) * SHEET { l.dots.push(0) }
+        let (left, top): (f32, f32) = (x0 - edge, y1 + edge)
+        for j in 0..h { for i in 0..w {
+            let far: f32 = off(edges, left + (i.to_f32() + 0.5) / FINE, top - (j.to_f32() + 0.5) / FINE)
+            l.dots[(y + j) * SHEET + x + i] = std.f32.clamp(128.0 - far * FINE / REACH * 127.0, 0.0, 255.0).to_u8()
+        } }
+        if code.to_u64() < 256 { l.first[code.to_u64()] = .Some(l.letters.len()) }
+        l.letters.push(Letter { code, x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32(), left, top, wide: wide * k })
+        x += w
+    }
+    l.tall = y + row
+    l
+}
+
+fn Lettering.letter(l: Lettering, code: u32) -> Option<Letter> {
+    if code.to_u64() < 256 { return if l.first[code.to_u64()] is .Some(i) { .Some(l.letters[i]) } else { .None } }
+    for i in 0..l.letters.len() { if l.letters[i].code == code { return .Some(l.letters[i]) } }
+    .None
+}
+
+/// How wide some words are with capitals `cap` tall.
+pub fn Lettering.wide(l: Lettering, words: str, cap: f32) -> f32 {
+    let pen: f32 = 0.0
+    for c: u32 in words.chars() { pen += if l.letter(c) is .Some(g) { g.wide } else { l.gap } }
+    pen * cap
+}
+
+test "a place is told to be in a shape or out of it, and how far from its edge" {
+    let corners: [(f32, f32); 4] = [(0.0, 0.0), (0.0, 2.0), (2.0, 2.0), (2.0, 0.0)]
+    let square: Vec<prints.Edge> = [prints.Edge { from: corners[i], to: corners[(i + 1) % 4] } for i in 0..4u64]
+    assert (off(square, 1.0, 1.5) + 0.5).abs() < 0.001
+    assert (off(square, 3.0, 1.0) - 1.0).abs() < 0.001
+    assert (off(square, -3.0, -4.0) - 5.0).abs() < 0.001
+}

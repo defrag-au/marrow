@@ -1,0 +1,124 @@
+namespace widgets
+
+/// Lettering with nothing in it, where every letter is as wide as a gap.
+fn plain() -> Lettering { Lettering { letters: [], first: [.None for _ in 0..256u64], gap: 0.8, tall: 0, dots: [] } }
+
+fn offers() -> Vec<Offer> {
+    let out: Vec<Offer> = [Offer { id: "by", label: "By trait", note: "", kind: .Step }, Offer { id: "map", label: "Map", note: "M", kind: .Act }]
+    for i in 0..60u64 { out.push(Offer { id: "piece:$i", label: "Piece $i", note: "", kind: .Piece { key: i }, faint: i == 1 }) }
+    out
+}
+
+fn raised(wide: f32, high: f32) -> Tray {
+    let t = Tray.new(true)
+    t.raise()
+    t.offered(offers())
+    t.step(plain(), 0.016, wide, high)
+    t
+}
+
+test "everything offered has a place of its own inside the tray, on a desk and on a phone" {
+    for (wide, high) in [(1440.0f32, 900.0f32), (390.0, 844.0), (320.0, 500.0)] {
+        let t = raised(wide, high)
+        let r: Rect = t.rect()
+        assert r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= wide && r.y + r.h <= high
+        assert t.spots.len() == t.offers.len()
+        for i in 0..t.spots.len() {
+            let a: Rect = t.spots[i]
+            assert a.x >= PAD - 0.5 && a.x + a.w <= r.w - PAD + 0.5
+            for j in 0..i { let b: Rect = t.spots[j]; assert a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h }
+        }
+    }
+}
+
+test "a tray can come up a step along, and goes back from there to its start" {
+    let t = Tray.new(true)
+    t.raise_at("by", "By trait")
+    assert t.open && t.stale && t.path == ["by"]
+    t.back()
+    assert t.open && t.path.is_empty()
+    t.back()
+    assert !t.open
+}
+
+test "the arrows reach every offer, and what is chosen is always in view" {
+    let t = raised(1440.0, 900.0)
+    for i in 1..t.offers.len() { t.go(.Right); assert t.chosen == i }
+    t.go(.Right)
+    assert t.chosen == t.offers.len() - 1
+    t.step(plain(), 0.016, 1440.0, 900.0)
+    let end: Rect = t.spots[t.chosen]
+    assert end.y >= t.down && end.y + end.h <= t.down + t.list().h
+    // Up from the last row comes to the first in as many steps as there are rows.
+    let rows: u64 = 0
+    while t.chosen > 1 { let was: u64 = t.chosen; t.go(.Up); assert t.chosen < was; rows += 1; assert rows < 40 }
+    assert t.to == 0.0
+}
+
+test "a step is gone into, and the way back undoes what was typed, then the step, and then puts it away" {
+    let t = raised(1440.0, 900.0)
+    assert t.take() is .None
+    assert t.path == ["by"] && t.stale
+    // Nothing can be taken until there is something new to offer.
+    assert t.take() is .None && t.path.len() == 1
+    t.offered(offers())
+    t.typed("gold", 4)
+    assert t.stale && t.query == "gold"
+    t.back()
+    assert t.query.is_empty() && t.path.len() == 1 && t.open
+    t.back()
+    assert t.path.is_empty() && t.open
+    t.back()
+    assert !t.open
+}
+
+test "a press takes what is under it, a drag does not, and a press off it puts it away" {
+    let t = raised(1440.0, 900.0)
+    let (r, at): (Rect, Rect) = (t.list(), t.spots[2])
+    let (x, y): (f32, f32) = (r.x + at.x + 10.0, r.y + at.y + 10.0)
+    assert t.touch(.Down, x, y, false) is .None
+    assert t.touch(.Up, x, y, false) is .Some(id) && id == "piece:0"
+    // One that is only to be seen is not taken.
+    let faint: Rect = t.spots[3]
+    let _ = t.touch(.Down, r.x + faint.x + 10.0, y, false)
+    assert t.touch(.Up, r.x + faint.x + 10.0, y, false) is .None
+    let _ = t.touch(.Down, x, y + 90.0, true)
+    let _ = t.touch(.Move, x, y + 50.0, true)
+    let _ = t.touch(.Move, x, y, true)
+    assert t.touch(.Up, x, y, true) is .None && t.down > 0.0 && t.open
+    let _ = t.touch(.Down, 4.0, 4.0, false)
+    assert t.touch(.Up, 4.0, 4.0, false) is .None && !t.open
+}
+
+test "a short list draws the pane in from its foot, and where one types stays put" {
+    let t = raised(1440.0, 900.0)
+    let (full, field): (Rect, Rect) = (t.rect(), t.field())
+    t.typed("one", 3)
+    t.offered([Offer { id: "map", label: "Map", note: "", kind: .Act }])
+    t.step(plain(), 0.016, 1440.0, 900.0)
+    let less: Rect = t.rect()
+    assert less.h < full.h * 0.5 && less.y == full.y && t.field().y == field.y
+    // What is offered is still all inside it.
+    assert t.spots[0].y + t.spots[0].h <= t.list().h
+}
+
+test "a phone's keyboard and its own parts cover none of the tray, upright or on its side" {
+    for (wide, high, edges) in [(390.0f32, 844.0f32, [47.0f32, 0.0, 336.0, 0.0]), (844.0, 390.0, [0.0, 47.0, 209.0, 47.0])] {
+        let t = raised(wide, high)
+        t.edges = edges
+        t.step(plain(), 0.016, wide, high)
+        let r: Rect = t.rect()
+        assert r.y >= edges[0] && r.x >= edges[3] && r.x + r.w <= wide - edges[1] && r.y + r.h <= high - edges[2]
+        assert t.list().h > 0.0
+        // What is offered is moved in with it.
+        for a in t.spots { assert a.x >= 0.0 && a.x + a.w <= r.w }
+    }
+}
+
+test "the pictures that show are asked for before those that soon may" {
+    let t = raised(1440.0, 900.0)
+    let first: Vec<u64> = t.wanted()
+    assert first.len() > 12 && first.len() < 60 && first[0] == 0
+    t.lower()
+    assert t.wanted().is_empty()
+}

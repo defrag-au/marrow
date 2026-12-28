@@ -1,0 +1,389 @@
+namespace widgets
+
+// A tray for finding and doing things: somewhere to type, and under it what can be had. It holds only the way
+// somebody has come and what they have typed. The project answers one question, whenever `stale` says to: what is
+// there to offer, for this `path` and this `query`? So nothing has to be told to it beforehand.
+
+/// The colours of it all.
+pub const WHITE: [f32; 4] = [0.97, 0.97, 0.96, 1.0]
+pub const QUIET: [f32; 4] = [0.97, 0.97, 0.96, 0.62]
+pub const WARM: [f32; 4] = [1.0, 0.62, 0.25, 1.0]
+/// How much of what is behind it a pane lets through.
+pub const SMOKE: [f32; 4] = [0.30, 0.305, 0.32, 1.0]
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Leads on to more.
+    Step
+    /// Is done at once.
+    Act
+    /// Something with a picture, by the project's own number for it.
+    Piece { key: u64 }
+}
+
+pub struct Offer {
+    pub id: str
+    pub label: str
+    pub note: str
+    pub kind: Kind
+    /// Whether it is only there to be seen, and cannot be had now.
+    pub faint: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Way { Left, Right, Up, Down }
+
+@derive(Copy, Eq)
+pub enum Touch { Down, Move, Up }
+
+/// A finger or a mouse that is down: where, how far it has gone, and whether what is there goes with it.
+@derive(Copy)
+struct Held { y: f32, far: f32, drags: bool }
+
+/// A picture the project has ready: its number for it, which of its pictures that is, and how much of it shows.
+@derive(Copy)
+pub struct Ready { pub key: u64, pub which: u64, pub shows: f32 }
+
+pub struct Tray {
+    pub open: bool
+    /// Whether the offers have to be asked for again.
+    pub stale: bool
+    /// The way somebody has come: the steps they took, by id and by label.
+    pub path: Vec<str>
+    trail: Vec<str>
+    pub query: str
+    /// Where in it typing goes, in bytes.
+    caret: u64
+    /// What to say where nothing has been typed, and how many there are of what is offered.
+    pub hint: str
+    pub count: str
+    pub offers: Vec<Offer>
+    pub chosen: u64
+    calm: bool
+    shows: f32
+    secs: f32
+    /// How far each offer has lifted.
+    lifts: Vec<f32>
+    /// Where each is, from the top of the list, and how long that is.
+    spots: Vec<Rect>
+    long: f32
+    /// How tall the pane is now, or 0 before it is known.
+    tall: f32
+    down: f32
+    to: f32
+    speed: f32
+    held: Option<Held>
+    window: (f32, f32)
+    /// How much of the window is covered at its top, right, foot and left, by a phone's own parts and its keyboard.
+    pub edges: [f32; 4]
+    /// How wide the pane was when the offers were last given their places.
+    across: f32
+    /// Where the pointer was, so that one that has not moved chooses nothing.
+    pointer: (f32, f32)
+    drag: f32
+}
+
+pub fn Tray.new(calm: bool) -> Tray {
+    Tray { open: false, stale: false, path: [], trail: [], query: "", caret: 0, hint: "", count: "", offers: [], chosen: 0, calm, shows: 0.0, secs: 0.0, lifts: [], spots: [], long: 0.0, tall: 0.0, down: 0.0, to: 0.0, speed: 0.0, held: .None, window: (1000.0, 800.0), edges: [0.0; 4], across: 0.0, pointer: (-1.0, -1.0), drag: 0.0 }
+}
+
+const PAD: f32 = 22.0
+const HEAD: f32 = 74.0
+
+fn Tray.narrow(t: Tray) -> bool { t.window.0 < 640.0 }
+
+/// Where it is once it is up: as tall as what is in it, up to a point.
+pub fn Tray.rect(t: Tray) -> Rect { let r: Rect = t.most(); rect(r.x, r.y, r.w, std.f32.min(r.h, t.tall)) }
+
+/// Whether it is on a phone, upright or on its side, where it is at the top, as the keyboard has the foot.
+fn Tray.topped(t: Tray) -> bool { t.narrow() || t.window.1 < 480.0 }
+
+/// The most room it takes.
+fn Tray.most(t: Tray) -> Rect {
+    let (w, h) = t.window
+    if t.topped() {
+        let (top, right, foot, left): (f32, f32, f32, f32) = (t.edges[0], t.edges[1], t.edges[2], t.edges[3])
+        // What the keyboard leaves, but always enough for where one types and a line of offers.
+        let tall: f32 = std.f32.min(std.f32.min(if t.narrow() { h * 0.62 } else { h }, 520.0), std.f32.max(h - top - foot - 16.0, HEAD + 60.0))
+        return rect(8.0 + left, 8.0 + top, w - 16.0 - left - right, tall)
+    }
+    let (wide, tall): (f32, f32) = (std.f32.min(w - 48.0, 940.0), std.f32.min(h * 0.62, 560.0))
+    rect(((w - wide) * 0.5).round(), (h - tall - std.f32.min(h * 0.06, 48.0)).round(), wide, tall)
+}
+
+/// Where the list is, below where one types.
+fn Tray.list(t: Tray) -> Rect { let r: Rect = t.rect(); rect(r.x, r.y + HEAD, r.w, r.h - HEAD - 6.0) }
+
+/// How much of the list there is room for.
+fn Tray.room(t: Tray) -> f32 { t.most().h - HEAD - 6.0 }
+
+/// Where one types, for whatever the host puts there to be typed in.
+pub fn Tray.field(t: Tray) -> Rect { let r: Rect = t.rect(); rect(r.x + PAD, r.y + 10.0, r.w - PAD * 2.0, HEAD - 16.0) }
+
+fn Tray.again(mut t: Tray) { t.stale = true; t.chosen = 0; t.down = 0.0; t.to = 0.0; t.speed = 0.0 }
+
+pub fn Tray.raise(mut t: Tray) {
+    if t.open { return }
+    t.open = true
+    t.path = []
+    t.trail = []
+    t.query = ""
+    t.caret = 0
+    t.held = .None
+    t.tall = 0.0
+    t.again()
+}
+
+/// Comes up as though a step had been taken already.
+pub fn Tray.raise_at(mut t: Tray, id: str, label: str) {
+    t.open = false
+    t.raise()
+    t.path = [id.clone()]
+    t.trail = [label.clone()]
+}
+
+pub fn Tray.lower(mut t: Tray) { t.open = false; t.held = .None }
+
+/// Whether any of it shows, which it does for a moment after it is put away.
+pub fn Tray.seen(t: Tray) -> bool { t.shows > 0.0 }
+
+pub fn Tray.typed(mut t: Tray, words: str, caret: u64) {
+    t.caret = std.num.min(caret, words.len())
+    t.secs = 0.0
+    if words == t.query { return }
+    t.query = words.clone()
+    t.again()
+}
+
+/// What there is to offer now.
+pub fn Tray.offered(mut t: Tray, move offers: Vec<Offer>) {
+    t.lifts = [0.0 for _ in 0..offers.len()]
+    t.spots = []
+    t.offers = move offers
+    t.stale = false
+    t.chosen = std.num.min(t.chosen, std.num.max(t.offers.len(), 1) - 1)
+}
+
+/// Back a step: what was typed goes first, then the last step, and then it is put away.
+pub fn Tray.back(mut t: Tray) {
+    if !t.query.is_empty() { t.query = ""; t.caret = 0; t.again(); return }
+    if t.path.is_empty() { t.lower(); return }
+    let left: u64 = t.path.len() - 1
+    t.path = [t.path[i].clone() for i in 0..left]
+    t.trail = [t.trail[i].clone() for i in 0..left]
+    t.again()
+}
+
+/// Takes what is chosen: a step is gone into, and anything else is given back to be done, by its id.
+pub fn Tray.take(mut t: Tray) -> Option<str> {
+    if t.stale || t.chosen >= t.offers.len() || t.offers[t.chosen].faint { return .None }
+    let id: str = t.offers[t.chosen].id.clone()
+    if t.offers[t.chosen].kind != .Step { return .Some(id) }
+    t.path.push(id)
+    t.trail.push(t.offers[t.chosen].label.clone())
+    t.query = ""
+    t.caret = 0
+    t.again()
+    .None
+}
+
+/// Puts every offer in its place: the short ones side by side as they fit, and then the pictures in rows.
+fn Tray.laid(mut t: Tray, l: Lettering) {
+    let wide: f32 = t.rect().w - PAD * 2.0
+    let (x, y): (f32, f32) = (0.0, 12.0)
+    let spots: Vec<Rect> = []
+    let short: bool = false
+    for o in t.offers {
+        if o.kind is .Piece { .. } { continue }
+        let w: f32 = std.f32.min(l.wide(o.label, 9.5) + (if o.note.is_empty() { 0.0 } else { l.wide(o.note, 8.0) + 9.0 }) + (if o.kind == .Step { 14.0 } else { 0.0 }) + 28.0, wide)
+        if x > 0.0 && x + w > wide { x = 0.0; y += 44.0 }
+        spots.push(rect(PAD + x, y, w, 36.0))
+        x += w + 8.0
+        short = true
+    }
+    if short { y += 36.0 + 20.0 }
+    let many: u64 = std.num.max(((wide + 14.0) / (if t.narrow() { 108.0 } else { 136.0 })).to_u64(), 1)
+    let side: f32 = (wide - 14.0 * (many - 1).to_f32()) / many.to_f32()
+    let n: u64 = 0
+    for o in t.offers {
+        if !(o.kind is .Piece { .. }) { continue }
+        spots.push(rect(PAD + (side + 14.0) * (n % many).to_f32(), y + (side + 44.0) * (n / many).to_f32(), side, side + 30.0))
+        n += 1
+    }
+    let end: f32 = 0.0
+    for s in spots { end = std.f32.max(end, s.y + s.h) }
+    t.long = end + 16.0
+    t.spots = move spots
+}
+
+/// Goes to the nearest offer some way from the one that is chosen.
+pub fn Tray.go(mut t: Tray, way: Way) {
+    if t.chosen >= t.spots.len() { return }
+    let a: Rect = t.spots[t.chosen]
+    let (ax, ay): (f32, f32) = (a.x + a.w * 0.5, a.y + a.h * 0.5)
+    if way == .Left || way == .Right {
+        // Along a row, and on to the next at its end.
+        if way == .Right { if t.chosen + 1 < t.spots.len() { t.chosen += 1 } } else if t.chosen > 0 { t.chosen -= 1 }
+    } else {
+        let (best, least): (Option<u64>, f32) = (.None, 1.0e9)
+        for i in 0..t.spots.len() {
+            let b: Rect = t.spots[i]
+            let (dx, dy): (f32, f32) = ((b.x + b.w * 0.5 - ax).abs(), (b.y + b.h * 0.5 - ay) * (if way == .Down { 1.0 } else { -1.0 }))
+            // The next row counts for far more than being straight across from it.
+            if dy > 4.0 && dy * 12.0 + dx < least { least = dy * 12.0 + dx; best = .Some(i) }
+        }
+        if best is .Some(i) { t.chosen = i }
+    }
+    // It is brought into view, with some of the next row.
+    let (b, high): (Rect, f32) = (t.spots[t.chosen], t.room())
+    if b.y - 24.0 < t.to { t.to = std.f32.max(b.y - 24.0, 0.0) }
+    if b.y + b.h + 34.0 > t.to + high { t.to = b.y + b.h + 34.0 - high }
+    t.to = t.kept(t.to)
+    t.speed = 0.0
+}
+
+fn Tray.kept(t: Tray, down: f32) -> f32 { std.f32.clamp(down, 0.0, std.f32.max(t.long - t.room(), 0.0)) }
+
+pub fn Tray.wheel(mut t: Tray, by: f32) { t.to = t.kept(t.to + by); t.speed = 0.0 }
+
+/// The offer at a place in the window.
+fn Tray.under(t: Tray, x: f32, y: f32) -> Option<u64> {
+    let r: Rect = t.list()
+    if !r.has(x, y) { return .None }
+    for i in 0..t.spots.len() { if t.spots[i].grown(3.0).has(x - r.x, y - r.y + t.down) { return .Some(i) } }
+    .None
+}
+
+/// A mouse or a finger. Gives back what was taken, as `take` does. A press off it puts it away.
+pub fn Tray.touch(mut t: Tray, what: Touch, x: f32, y: f32, finger: bool) -> Option<str> {
+    match what {
+        .Down => { t.held = .Some(Held { y, far: 0.0, drags: finger }); t.speed = 0.0; t.to = t.down }
+        .Move => {
+            if t.held is .Some(h) {
+                t.held = .Some(Held { y, far: h.far + (y - h.y).abs(), drags: h.drags })
+                if h.drags && h.far > 6.0 { t.down = t.kept(t.down + h.y - y); t.to = t.down; t.drag += h.y - y }
+            } else if !finger && (x, y) != t.pointer { if t.under(x, y) is .Some(i) { t.chosen = i } }
+            t.pointer = (x, y)
+        }
+        .Up => {
+            let .Some(h) = t.held else { return .None }
+            t.held = .None
+            if h.drags && h.far > 6.0 { return .None }
+            if !t.rect().has(x, y) { t.lower(); return .None }
+            if t.crumb().has(x, y) { t.query = ""; t.caret = 0; t.back(); return .None }
+            if t.under(x, y) is .Some(i) { t.chosen = i; return t.take() }
+        }
+    }
+    .None
+}
+
+/// Where the way back is, if there is one.
+fn Tray.crumb(t: Tray) -> Rect { let f: Rect = t.field(); if t.path.is_empty() { rect(f.x, f.y, 0.0, 0.0) } else { rect(f.x - 8.0, f.y + 10.0, 40.0, 40.0) } }
+
+fn near(from: f32, to: f32, k: f32) -> f32 { let at: f32 = from + (to - from) * k; if (to - at).abs() < 0.002 { to } else { at } }
+
+pub fn Tray.step(mut t: Tray, l: Lettering, dt: f32, wide: f32, high: f32) {
+    t.window = (wide, high)
+    let across: f32 = t.most().w
+    let moved: bool = t.across != across
+    t.across = across
+    t.secs += dt
+    t.shows = std.f32.clamp(if t.calm { if t.open { 1.0 } else { 0.0 } } else if t.open { t.shows + dt / 0.26 } else { t.shows - dt / 0.30 }, 0.0, 1.0)
+    if t.shows == 0.0 { return }
+    if moved || t.spots.len() != t.offers.len() { t.laid(l) }
+    // It draws in or lets out from its foot, so that where one types stays put.
+    let want: f32 = std.f32.clamp(HEAD + 6.0 + t.long, HEAD + 40.0, t.most().h)
+    t.tall = if t.calm || t.tall == 0.0 { want } else { near(t.tall, want, 1.0 - std.f32.exp(-dt * 16.0)) }
+    if t.held is .Some(h) {
+        // How fast a finger is going, so that the list runs on when it lifts.
+        if h.drags { t.speed += (t.drag / dt - t.speed) * std.f32.min(dt * 25.0, 1.0) }
+    } else if t.speed.abs() > 8.0 {
+        t.to = t.kept(t.down + t.speed * dt)
+        t.down = t.to
+        t.speed *= std.f32.exp(-dt * 3.2)
+    } else { t.speed = 0.0 }
+    t.drag = 0.0
+    t.to = t.kept(t.to)
+    t.down = if t.calm { t.to } else { near(t.down, t.to, 1.0 - std.f32.exp(-dt * 18.0)) }
+    for i in 0..t.lifts.len() {
+        let to: f32 = if i == t.chosen { 1.0 } else { 0.0 }
+        t.lifts[i] = if t.calm { to } else { near(t.lifts[i], to, 1.0 - std.f32.exp(-dt * 20.0)) }
+    }
+}
+
+/// The pictures that show, or soon may, those that show first.
+pub fn Tray.wanted(t: Tray) -> Vec<u64> {
+    let (show, soon): (Vec<u64>, Vec<u64>) = ([], [])
+    if !t.open || t.spots.len() != t.offers.len() { return show }
+    let high: f32 = t.room()
+    for i in 0..t.offers.len() {
+        if t.offers[i].kind is .Piece { key } {
+            let y: f32 = t.spots[i].y - t.down
+            if y < high && y + t.spots[i].h > 0.0 { show.push(key) } else if y < high * 1.8 && y > -high * 0.8 { soon.push(key) }
+        }
+    }
+    for k in soon { show.push(k) }
+    show
+}
+
+pub fn Tray.drawn(t: Tray, l: Lettering, mut s: Slate, ready: Vec<Ready>) {
+    if t.shows <= 0.0 { return }
+    // It comes up quickly and settles.
+    let k: f32 = 1.0 - (1.0 - t.shows) * (1.0 - t.shows) * (1.0 - t.shows)
+    let by: f32 = (1.0 - k) * (if t.topped() { -36.0 } else { 56.0 })
+    let r: Rect = t.rect().moved(0.0, by)
+    s.shows = k
+    s.shadow(r.moved(0.0, 18.0), 18.0, 46.0, [0.0, 0.0, 0.0, 0.42])
+    s.glass(r, 18.0, SMOKE, k)
+    // Somewhere to type.
+    let (line, cap): (f32, f32) = (r.y + 46.0, if t.narrow() { 13.0 } else { 16.0 })
+    let x: f32 = r.x + PAD
+    if !t.path.is_empty() {
+        let _ = s.write(l, "‹", x, line, Hand { cap: cap * 1.15, ink: QUIET })
+        x += cap + 4.0
+        x += s.write(l, t.trail[t.trail.len() - 1], x, line, Hand { cap, bold: 0.2, ink: [0.80, 1.0, 0.0, 1.0], most: r.w * 0.45 }) + cap * 0.8
+    }
+    let side: f32 = if t.count.is_empty() { 0.0 } else { l.wide(t.count, 8.5) + 20.0 }
+    let most: f32 = r.x + r.w - PAD - side - x
+    if t.query.is_empty() { let _ = s.write(l, t.hint, x + 5.0, line, Hand { cap, ink: [0.97, 0.97, 0.96, 0.40], most }) }
+    let _ = s.write(l, t.query, x, line, Hand { cap, ink: WHITE, most })
+    if t.calm || t.secs % 1.1 < 0.62 {
+        let at: f32 = x + std.f32.min(l.wide(t.query[0..t.caret], cap), most)
+        s.fill(rect(at + 1.0, line - cap * 1.28, 2.0, cap * 1.56), 1.0, [0.80, 1.0, 0.0, 1.0])
+    }
+    let _ = s.write(l, t.count, r.x + r.w - PAD, line, Hand { cap: 8.5, ink: QUIET, side: .Right })
+    s.fill(rect(r.x + PAD, r.y + HEAD - 5.0, r.w - PAD * 2.0, 1.0), 0.0, [1.0, 1.0, 1.0, 0.13])
+    if t.spots.len() != t.offers.len() { s.shows = 1.0; return }
+    let list: Rect = t.list().moved(0.0, by)
+    s.within = rect(list.x, list.y - 6.0, list.w, list.h + 6.0)
+    for i in 0..t.offers.len() {
+        let o: view Offer = t.offers[i]
+        let (at, up): (Rect, f32) = (t.spots[i].moved(list.x, list.y - t.down), t.lifts[i])
+        s.shows = k * (if o.faint { 0.42 } else { 1.0 })
+        if o.kind is .Piece { key } { s.framed(l, o, at, up, ready, key) } else {
+            s.fill(at, 18.0, [1.0, 1.0, 1.0, 0.075 + 0.13 * up])
+            s.ring(at, 18.0, 1.0, [1.0, 1.0, 1.0, 0.10 + 0.75 * up])
+            let wide: f32 = s.write(l, o.label, at.x + 14.0, at.y + 22.8, Hand { cap: 9.5, ink: WHITE, most: at.w - 27.0 })
+            let _ = s.write(l, o.note, at.x + 14.0 + wide + 9.0, at.y + 22.8, Hand { cap: 8.0, ink: QUIET })
+            if o.kind == .Step { let _ = s.write(l, "›", at.x + at.w - 14.0, at.y + 22.8, Hand { cap: 9.5, ink: QUIET, side: .Right }) }
+        }
+    }
+    s.shows = 1.0
+    s.anywhere()
+}
+
+/// A picture in a pale mount and a thin dark frame, which comes up off the glass when it is chosen.
+fn Slate.framed(mut s: Slate, l: Lettering, o: Offer, at: Rect, up: f32, ready: Vec<Ready>, key: u64) {
+    let frame: Rect = rect(at.x, at.y - up * 7.0, at.w, at.w)
+    s.shadow(frame.moved(0.0, 3.0 + up * 11.0), 2.0, 7.0 + up * 13.0, [0.0, 0.0, 0.0, 0.42 + up * 0.16])
+    s.ring(frame.grown(3.5), 5.0, 1.75, [0.80, 1.0, 0.0, up])
+    s.fill(frame, 2.5, [0.075, 0.075, 0.08, 1.0])
+    s.fill(frame.grown(-2.5), 1.0, [0.90, 0.89, 0.865, 1.0])
+    let inside: Rect = frame.grown(-2.5 - at.w * 0.055)
+    s.fill(inside, 0.0, [0.70, 0.69, 0.67, 1.0])
+    for p in ready { if p.key == key { s.picture(inside, 0.0, p.which, p.shows) } }
+    // The mount is thick enough to have an edge.
+    s.ring(inside, 0.0, 0.75, [0.0, 0.0, 0.0, 0.22])
+    let _ = s.write(l, o.label, at.x + 1.0, at.y + at.w + 16.0, Hand { cap: 8.0, bold: up * 0.12, ink: [0.97, 0.97, 0.96, 0.80 + 0.20 * up], most: at.w - 2.0 })
+    let _ = s.write(l, o.note, at.x + 1.0, at.y + at.w + 29.0, Hand { cap: 7.0, ink: QUIET, most: at.w - 2.0 })
+}

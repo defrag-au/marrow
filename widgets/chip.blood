@@ -1,0 +1,25 @@
+namespace widgets
+
+// A small pane that says one thing and can be pressed: who is visiting, say. Its host keeps where it was drawn, and
+// asks that of a press.
+
+pub const CHIP: f32 = 38.0
+
+const ROUND: f32 = 19.0
+
+/// What it says, something quieter after that, and the colour of its lamp.
+pub struct Chip { pub label: str, pub note: str, pub lamp: [f32; 4] }
+
+pub fn Chip.wide(c: Chip, l: Lettering) -> f32 { 36.0 + l.wide(c.label, 9.5) + (if c.note.is_empty() { 0.0 } else { 9.0 + l.wide(c.note, 8.0) }) + 18.0 }
+
+/// Draws it `CHIP` tall with its top left corner at a place, lit up if something points at it. Gives where it is.
+pub fn Chip.drawn(c: Chip, l: Lettering, mut s: Slate, x: f32, y: f32, hot: bool) -> Rect {
+    let r: Rect = rect(x, y, c.wide(l), CHIP)
+    s.shadow(r.moved(0.0, 5.0), ROUND, 15.0, [0.0, 0.0, 0.0, 0.28])
+    s.glass(r, ROUND, SMOKE, 1.0)
+    if hot { s.fill(r, ROUND, [1.0, 1.0, 1.0, 0.10]); s.ring(r, ROUND, 1.0, [1.0, 1.0, 1.0, 0.55]) }
+    s.fill(rect(x + 17.0, y + CHIP * 0.5 - 3.5, 7.0, 7.0), 3.5, c.lamp)
+    let wide: f32 = s.write(l, c.label, x + 36.0, y + 23.8, Hand { cap: 9.5, ink: WHITE })
+    let _ = s.write(l, c.note, x + 45.0 + wide, y + 23.8, Hand { cap: 8.0, ink: QUIET })
+    r
+}
