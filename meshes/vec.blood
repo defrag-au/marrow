@@ -1,0 +1,49 @@
+namespace meshes
+
+// Places and ways are three lanes of four. The fourth is nought unless a comment says otherwise.
+
+pub fn v3(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+
+@inline
+pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 { (a * b).reduce_add() }
+
+@inline
+pub fn times(a: simd<f32, 4>, k: f32) -> simd<f32, 4> { a * std.simd.f32x4.splat(k) }
+
+@inline
+pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    v3(
+        a.lane(1) * b.lane(2) - a.lane(2) * b.lane(1),
+        a.lane(2) * b.lane(0) - a.lane(0) * b.lane(2),
+        a.lane(0) * b.lane(1) - a.lane(1) * b.lane(0),
+    )
+}
+
+pub fn length(a: simd<f32, 4>) -> f32 { dot(a, a).sqrt() }
+
+/// The same way, one long. Nothing at all stays as it is.
+pub fn unit(a: simd<f32, 4>) -> simd<f32, 4> {
+    let long: f32 = length(a)
+    if long > 0.0 { times(a, 1.0 / long) } else { a }
+}
+
+/// From `a` to `b`.
+@inline
+pub fn mix(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> { a + times(b - a, t) }
+
+@derive(Copy)
+pub struct Ray {
+    pub at: simd<f32, 4>
+    /// One unit long.
+    pub way: simd<f32, 4>
+}
+
+@inline
+pub fn Ray.on(r: Ray, t: f32) -> simd<f32, 4> { r.at + times(r.way, t) }
+
+/// Two ways square to `n` and to each other.
+pub fn beside(n: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>) {
+    let aside: simd<f32, 4> = if n.lane(0).abs() > 0.7 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let a: simd<f32, 4> = unit(cross(aside, n))
+    (a, cross(n, a))
+}

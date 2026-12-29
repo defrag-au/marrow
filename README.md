@@ -6,6 +6,7 @@ Named for where blood is made.
 | Package | What it is |
 | --- | --- |
 | `solids` | Closed, painted solids to build a piece from (blocks, beams, bars, balls, hoops, sheets, turned and lofted shapes, bent bars), the checks that they have no holes and are right side out, and the mesh file they are written to |
+| `meshes` | Loose triangles: the first one a ray meets, and where the parts of a thing go through each other that should not |
 | `easel` | Draws a solid to a picture, with any face seen from behind in red, and holds the stories: a named solid, and whether it is meant to be sound |
 | `stories` | The storybook: a window on a list of stories, or pictures of them without one |
 | `solid-stories` | The storybook of every shape in `solids`: a program, not for other projects to fetch |
@@ -16,7 +17,7 @@ Named for where blood is made.
 | `arcade.core` | A vending machine for packs of cards, in `arcade/`: its sizes, parts and lamps, how a pack is pushed off its shelf and falls, what is pressed where, and what is wrong with one whose sizes do not work. Your project draws it |
 | `packs-core` | A booster pack of those cards, in `packs/`: which of a ranked collection's tokens are dealt into one, foil that tears where a finger pulls it, how the cards come out, and what it all sounds like. Your project draws it and plays the sound |
 
-`easel`, `solids`, `cards`, `prints`, `power`, `widgets`, `arcade.core` and `packs-core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `meshes`, `cards`, `prints`, `power`, `widgets`, `arcade.core` and `packs-core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh
@@ -46,6 +47,16 @@ A story can have a `dial`, from 0 to 1, for something about it worth watching ch
 then has a slider and a Play button under it. Call `stories.told_dialled` instead, with a function
 that makes the named story again with its dial at so much; for a picture, the dial goes after the
 file. A story's `tints` say what its paints look like, for any that ought to look like something.
+
+## Parts that run into each other
+
+`meshes.crossings` finds where the parts of something built up out of many go through one another. Make
+a `meshes.Body` of each part's triangles, and give it the pairs that should be clear of each other,
+leaving out any that are fastened together or let into one another. It says which two cross, where,
+and how big the place is. Parts that only rest on each other do not cross.
+
+It does not find a part that is wholly inside another, nor one that runs into itself. `Looking` says
+how fine it looks; its defaults suit things about 1 across.
 
 ## Cards
 
