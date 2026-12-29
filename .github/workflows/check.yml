@@ -42,9 +42,10 @@ jobs:
         run: blood check
 
       # The rest run even if one before them fails, so one push shows everything that is wrong.
+      # A release build, as `packs` plays whole packs through, which is over the 30 seconds a test has without it.
       - name: Test
         if: ${{ !cancelled() }}
-        run: blood test
+        run: blood test --release
 
       - name: Lint
         if: ${{ !cancelled() }}
