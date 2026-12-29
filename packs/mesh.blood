@@ -1,0 +1,103 @@
+namespace packs.core
+
+// Everything there is at one moment as triangles.
+
+/// What a point is, in numbers: where, the way out, across and down its print, what it is made of, which
+/// card it is, how far it is from the tear, and whether that is torn yet.
+pub const POINT: u64 = 12
+
+/// What a surface is made of, by number, as `look.metal` has them.
+@derive(Copy, Eq)
+pub enum Made { Front, Back, Strip, Face, Reverse, Rim, Fleck, Spark }
+
+pub fn Made.number(m: Made) -> f64 {
+    match m { .Front => 0.0, .Back => 1.0, .Strip => 2.0, .Face => 3.0, .Reverse => 4.0, .Rim => 5.0, .Fleck => 6.0, .Spark => 7.0 }
+}
+
+pub struct Mesh {
+    pub points: Vec<f32>
+    pub corners: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { points: [], corners: [] } }
+
+fn Mesh.point(mut m: Mesh, at: solids.V3, out: solids.V3, u: f64, v: f64, made: Made, which: f64, far: f64, torn: f64) {
+    for n in [at.x, at.y, at.z, out.x, out.y, out.z, u, v, made.number(), which, far, torn] { m.points.push(n.to_f32()) }
+}
+
+/// Joins up a grid whose points were just added, `wide` to a row, starting at `first`.
+fn Mesh.joined(mut m: Mesh, first: u64, wide: u64, high: u64) {
+    for j in 0..high - 1 { for i in 0..wide - 1 {
+        let a: u64 = first + j * wide + i
+        for k in [a, a + 1, a + wide, a + 1, a + wide + 1, a + wide] { m.corners.push(k.to_u32()) }
+    } }
+}
+
+/// The way out of a grid at one of its points.
+fn outward(at: Vec<solids.V3>, i: u64, j: u64, wide: u64, high: u64) -> solids.V3 {
+    let (l, r) = (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, wide - 1))
+    let (d, u) = (if j == 0 { 0 } else { j - 1 }, std.num.min(j + 1, high - 1))
+    solids.unit(solids.cross(solids.sub(at[j * wide + r], at[j * wide + l]), solids.sub(at[u * wide + i], at[d * wide + i])))
+}
+
+fn Mesh.sheet(mut m: Mesh, f: Foil, side: u64, frame: cards.Frame) {
+    let (wide, high) = (ACROSS + 1, DOWN + 1)
+    let at: Vec<solids.V3> = []
+    for j in 0..high { for i in 0..wide { at.push(f.body(side, i, j)) } }
+    let first: u64 = m.points.len() / POINT
+    for j in 0..high { for i in 0..wide {
+        let out: solids.V3 = outward(at, i, j, wide, high)
+        if side == 1 { out = solids.mul(out, -1.0) }
+        let u: f64 = i.to_f64() / ACROSS.to_f64()
+        let v: f64 = f.ends[i] * j.to_f64() / DOWN.to_f64()
+        m.point(frame.place(at[j * wide + i]), frame.way(out), u, 1.0 - v, if side == 0 { .Front } else { .Back }, 0.0, (f.ends[i] - v) * f.pack.tall, if f.loose(i) { 1.0 } else { 0.0 })
+    } }
+    m.joined(first, wide, high)
+}
+
+fn Mesh.strip(mut m: Mesh, f: Foil, frame: cards.Frame) {
+    let (wide, high) = (ACROSS + 1, STRIP + 1)
+    let first: u64 = m.points.len() / POINT
+    for j in 0..high { for i in 0..wide {
+        let v: f64 = f.ends[i] + (1.0 - f.ends[i]) * j.to_f64() / STRIP.to_f64()
+        m.point(frame.place(f.strip[j * wide + i]), frame.way(outward(f.strip, i, j, wide, high)), i.to_f64() / ACROSS.to_f64(), 1.0 - v, .Strip, 0.0, (v - f.ends[i]) * f.pack.tall, if f.loose(i) { 1.0 } else { 0.0 })
+    } }
+    m.joined(first, wide, high)
+}
+
+fn Mesh.card(mut m: Mesh, which: u64, s: cards.Stance) {
+    let first: u64 = m.points.len() / POINT
+    let card: cards.Mesh = cards.CARD.mesh(s)
+    for p in card.points { m.point(p.at, p.out, p.u, p.v, match p.part { .Face => .Face, .Back => .Reverse, .Edge => .Rim }, which.to_f64(), 0.0, 0.0) }
+    for c in card.corners { m.corners.push(first.to_u32() + c) }
+}
+
+fn Mesh.fleck(mut m: Mesh, f: Fleck) {
+    let (sin, cos) = std.f64.sin_cos(f.turn)
+    let left: f64 = f.left / f.had
+    let first: u64 = m.points.len() / POINT
+    let out: solids.V3 = solids.unit(solids.v3(sin * 0.7, cos * 0.6, 0.6))
+    let (made, tier): (Made, f64) = if f.tier is .Some(t) { (.Spark, t.number().to_f64()) } else { (.Fleck, 0.0) }
+    for (x, y) in [(-1.0f64, -0.7f64), (1.0, -0.8), (-0.7, 0.9), (0.9, 0.8)] {
+        // A bit of foil tumbles, so it narrows as it turns; a spark always faces us.
+        let thin: f64 = if f.tier is .None { 0.25 + 0.75 * std.f64.abs(std.f64.cos(f.turn * 1.7)) } else { 1.0 }
+        let at: solids.V3 = solids.v3(f.at.x + (x * cos - y * thin * sin) * f.size, f.at.y + (x * sin + y * thin * cos) * f.size, f.at.z)
+        m.point(at, out, (x + 1.0) * 0.5, (y + 1.0) * 0.5, made, tier, left, 0.0)
+    }
+    for k in [0u64, 1, 2, 1, 3, 2] { m.corners.push((first + k).to_u32()) }
+}
+
+/// Fills `m` with all of it, leaving out what is out of sight.
+pub fn Play.meshed(p: Play, mut m: Mesh) {
+    m.points.clear()
+    m.corners.clear()
+    if p.pack.now.at.y > -24.0 {
+        let frame: cards.Frame = p.pack.now.frame()
+        m.sheet(p.foil, 0, frame)
+        m.sheet(p.foil, 1, frame)
+    }
+    if p.foil.strip[0].y > -40.0 { m.strip(p.foil, p.strap) }
+    // Nobody can see them in a shut pack.
+    if p.foil.torn > 0.0 { for i in 0..p.cards.len() { m.card(i, p.cards[i].now) } }
+    for f in p.flecks { m.fleck(f) }
+}

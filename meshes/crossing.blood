@@ -1,0 +1,115 @@
+namespace meshes
+
+// Whether one solid goes through another, by their own faces: wherever a face of one cuts a face of the other, they cross
+// along a line there. It knows nothing of what the solids are, and is told which pairs to look at, so that parts meant to
+// be let into each other can be left out. A solid need not be closed. One that is wholly inside another cuts none of its
+// faces, and is not found.
+
+/// How crossings are looked for, in whatever the solids are measured in. The defaults suit things about 1 across.
+@derive(Copy)
+pub struct Looking {
+    /// How far through each other two faces must go to cross. What rests on a thing is not in it.
+    pub ends: f32 = 0.0015
+    /// How near two crossings are to be the same place.
+    pub near: f32 = 0.10
+    /// How big a place is before it is told of.
+    pub least: f32 = 0.012
+}
+
+/// Something with faces, and the box round it.
+pub struct Body {
+    mesh: Mesh
+    low: simd<f32, 4>
+    high: simd<f32, 4>
+}
+
+/// Where two bodies cross: which they are, by their places in the list, the middle of where, and how big that is.
+@derive(Copy)
+pub struct Crossing {
+    pub a: u64
+    pub b: u64
+    pub at: simd<f32, 4>
+    pub big: f32
+}
+
+/// The box round one crossing, or round several that are one place.
+@derive(Copy)
+priv struct Spot { low: simd<f32, 4>, high: simd<f32, 4> }
+
+pub fn Body.of(tris: Vec<Tri>) -> Body requires tris.len() > 0 {
+    let (low, high) = (tris[0].a, tris[0].a)
+    for t in tris {
+        low = low.min(t.a).min(t.a + t.ab).min(t.a + t.ac)
+        high = high.max(t.a).max(t.a + t.ab).max(t.a + t.ac)
+    }
+    Body { mesh: Mesh.boxed(tris), low, high }
+}
+
+/// The two places where the sides of a face go through the plane of another, if it reaches past that plane both ways.
+priv fn Tri.cut_by(t: Tri, f: Tri, ends: f32) -> Option<(simd<f32, 4>, simd<f32, 4>)> {
+    let up: simd<f32, 4> = unit(cross(f.ab, f.ac))
+    let at: [simd<f32, 4>; 3] = [t.a, t.a + t.ab, t.a + t.ac]
+    let over: [f32; 3] = [dot(at[0] - f.a, up), dot(at[1] - f.a, up), dot(at[2] - f.a, up)]
+    let least: f32 = std.f32.min(std.f32.min(over[0], over[1]), over[2])
+    let most: f32 = std.f32.max(std.f32.max(over[0], over[1]), over[2])
+    if !(least < -ends && most > ends) { return .None }
+    let cuts: Vec<simd<f32, 4>> = []
+    for (i, j) in [(0u64, 1u64), (1, 2), (2, 0)] {
+        if (over[i] < 0.0) != (over[j] < 0.0) { cuts.push(mix(at[i], at[j], over[i] / (over[i] - over[j]))) }
+    }
+    if cuts.len() == 2 { .Some((cuts[0], cuts[1])) } else { .None }
+}
+
+/// The line along which two faces cut each other. Those that only touch at a corner or a side have none.
+priv fn Tri.crosses(t: Tri, f: Tri, ends: f32) -> Option<Spot> {
+    let .Some((a, b)) = t.cut_by(f, ends) else { return .None }
+    let .Some((c, d)) = f.cut_by(t, ends) else { return .None }
+    // All four are on the one line that both planes share.
+    let way: simd<f32, 4> = unit(cross(cross(t.ab, t.ac), cross(f.ab, f.ac)))
+    let (p, q, r) = (dot(b - a, way), dot(c - a, way), dot(d - a, way))
+    let from: f32 = std.f32.max(std.f32.min(0.0, p), std.f32.min(q, r))
+    let to: f32 = std.f32.min(std.f32.max(0.0, p), std.f32.max(q, r))
+    if !(to - from > ends) { return .None }
+    let (one, other) = (a + times(way, from), a + times(way, to))
+    .Some(Spot { low: one.min(other), high: one.max(other) })
+}
+
+/// Every line along which the faces of two bodies cut each other, those near each other taken as one place.
+priv fn Body.spots(p: Body, q: Body, k: Looking) -> Vec<Spot> {
+    let near: simd<f32, 4> = v3(k.near, k.near, k.near)
+    let spots: Vec<Spot> = []
+    for t in p.mesh.tris {
+        let (b, c) = (t.a + t.ab, t.a + t.ac)
+        let (low, high) = (t.a.min(b).min(c), t.a.max(b).max(c))
+        if !boxes_meet(low, high, q.low, q.high) { continue }
+        for i in q.mesh.around(low, high) {
+            let line: Option<Spot> = t.crosses(q.mesh.tris[i.to_u64()], k.ends)
+            let .Some(all) = line else { continue }
+            // It may join places that were apart until now, and be near more of them for it.
+            let n: u64 = 0
+            while n < spots.len() {
+                let s: Spot = spots[n]
+                if boxes_meet(s.low - near, s.high + near, all.low, all.high) {
+                    all = Spot { low: all.low.min(s.low), high: all.high.max(s.high) }
+                    spots[n] = spots[spots.len() - 1]
+                    spots.truncate(spots.len() - 1)
+                    n = 0
+                } else { n += 1 }
+            }
+            spots.push(all)
+        }
+    }
+    spots
+}
+
+/// Every place where two bodies of these pairs cross.
+pub fn crossings(bodies: Vec<Body>, pairs: Vec<(u64, u64)>, k: Looking) -> Vec<Crossing> needs { std.tasks.Tasks } {
+    let close: Vec<(u64, u64)> = [(i, j) for (i, j) in pairs if boxes_meet(bodies[i].low, bodies[i].high, bodies[j].low, bodies[j].high)]
+    let found: Vec<Vec<Crossing>> = std.tasks.par_map_dynamic(close, 1) { pair =>
+        let (i, j) = pair
+        [Crossing { a: i, b: j, at: mix(s.low, s.high, 0.5), big: length(s.high - s.low) } for s in bodies[i].spots(bodies[j], k) if length(s.high - s.low) > k.least]
+    }
+    let out: Vec<Crossing> = []
+    for some in found { for c in some { out.push(c) } }
+    out
+}

@@ -1,0 +1,233 @@
+namespace meshes
+
+// Faces sorted into nested boxes, and what a ray meets of them.
+
+/// One corner and the two edges from it, with the smoothed way out at each corner. The fourth lane of a way out is the
+/// project's own, for something painted on that corner.
+@derive(Copy)
+pub struct Tri {
+    pub a: simd<f32, 4>
+    pub ab: simd<f32, 4>
+    pub ac: simd<f32, 4>
+    pub out_a: simd<f32, 4>
+    pub out_b: simd<f32, 4>
+    pub out_c: simd<f32, 4>
+    /// Which thing it is part of.
+    pub thing: u32
+    /// Which face it was when it was made: boxing puts them in another order.
+    pub nth: u32
+}
+
+/// A flat face between three corners, whose way out is to the side they go round anticlockwise from.
+pub fn Tri.flat(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, thing: u32, nth: u32) -> Tri {
+    let out: simd<f32, 4> = unit(cross(b - a, c - a))
+    Tri { a, ab: b - a, ac: c - a, out_a: out, out_b: out, out_c: out, thing, nth }
+}
+
+/// A box round some faces. With no `count` it is split in two: the nodes `first` and `first + 1`.
+@derive(Copy)
+priv struct Node {
+    low: simd<f32, 4>
+    high: simd<f32, 4>
+    first: u32
+    count: u32
+}
+
+pub struct Mesh {
+    pub tris: Vec<Tri>
+    nodes: Vec<Node>
+}
+
+/// Where a ray met a mesh: how far on, which face, and where on it.
+@derive(Copy)
+pub struct Struck {
+    pub t: f32
+    pub tri: u32
+    pub u: f32
+    pub v: f32
+}
+
+/// Further than anything.
+pub const FAR: f32 = 1.0e30
+
+@derive(Copy)
+priv struct Span { low: simd<f32, 4>, high: simd<f32, 4> }
+
+priv fn Span.none() -> Span { Span { low: v3(FAR, FAR, FAR), high: v3(-FAR, -FAR, -FAR) } }
+
+priv fn Span.with(s: Span, o: Span) -> Span { Span { low: s.low.min(o.low), high: s.high.max(o.high) } }
+
+priv fn Span.area(s: Span) -> f32 {
+    let d: [f32; 4] = (s.high - s.low).to_array()
+    d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
+}
+
+/// How many places along a box a split is tried at.
+priv const BINS: u64 = 16
+
+priv fn bin_of(at: f32, low: f32, wide: f32) -> u64 {
+    std.num.min(((at - low) / wide * BINS.to_f32()).to_u64(), BINS - 1)
+}
+
+/// Sort faces into nested boxes, each split where the two halves cost a ray least.
+pub fn Mesh.boxed(tris: Vec<Tri>) -> Mesh requires tris.len() > 0 {
+    let spans: Vec<Span> = [Span { low: t.a.min(t.a + t.ab).min(t.a + t.ac), high: t.a.max(t.a + t.ab).max(t.a + t.ac) } for t in tris]
+    let mids: Vec<[f32; 4]> = [times(s.low + s.high, 0.5).to_array() for s in spans]
+    let order: Vec<u64> = [i for i in 0..tris.len()]
+    let blank = Node { low: v3(0.0, 0.0, 0.0), high: v3(0.0, 0.0, 0.0), first: 0, count: 0 }
+    let nodes: Vec<Node> = [blank]
+    let todo: Vec<(u64, u64, u64)> = [(0, 0, tris.len())]
+    while todo.len() > 0 {
+        let (at, from, to) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let all: Span = Span.none()
+        let middle: Span = Span.none()
+        for i in from..to {
+            all = all.with(spans[order[i]])
+            let m: simd<f32, 4> = std.simd.f32x4.from_array(mids[order[i]])
+            middle = middle.with(Span { low: m, high: m })
+        }
+        // The fourth lane never bounds a ray.
+        let low: [f32; 4] = all.low.to_array()
+        let high: [f32; 4] = all.high.to_array()
+        nodes[at] = Node {
+            low: std.simd.f32x4.from_array([low[0], low[1], low[2], -FAR])
+            high: std.simd.f32x4.from_array([high[0], high[1], high[2], FAR])
+            first: from.to_u32(), count: (to - from).to_u32()
+        }
+        if to - from <= 4 { continue }
+        let start: [f32; 4] = middle.low.to_array()
+        let size: [f32; 4] = (middle.high - middle.low).to_array()
+        let axis: u64 = if size[0] >= size[1] && size[0] >= size[2] { 0 } else if size[1] >= size[2] { 1 } else { 2 }
+        if size[axis] < 1.0e-7 { continue }
+        let bins: Vec<Span> = [Span.none() for _ in 0..BINS]
+        let held: Vec<u64> = [0 for _ in 0..BINS]
+        for i in from..to {
+            let b: u64 = bin_of(mids[order[i]][axis], start[axis], size[axis])
+            bins[b] = bins[b].with(spans[order[i]])
+            held[b] = held[b] + 1
+        }
+        let best: f32 = FAR
+        let cut: u64 = 0
+        for c in 1..BINS {
+            let left: Span = Span.none()
+            let right: Span = Span.none()
+            let left_n: u64 = 0
+            for b in 0..BINS {
+                if b < c { left = left.with(bins[b]); left_n = left_n + held[b] } else { right = right.with(bins[b]) }
+            }
+            if left_n == 0 || left_n == to - from { continue }
+            let cost: f32 = left.area() * left_n.to_f32() + right.area() * (to - from - left_n).to_f32()
+            if cost < best { best = cost; cut = c }
+        }
+        if cut == 0 { continue }
+        let mid: u64 = from
+        for i in from..to {
+            if bin_of(mids[order[i]][axis], start[axis], size[axis]) < cut {
+                let held_back: u64 = order[i]
+                order[i] = order[mid]
+                order[mid] = held_back
+                mid = mid + 1
+            }
+        }
+        let first: u64 = nodes.len()
+        nodes[at].first = first.to_u32()
+        nodes[at].count = 0
+        nodes.push(blank)
+        nodes.push(blank)
+        todo.push((first, from, mid))
+        todo.push((first + 1, mid, to))
+    }
+    Mesh { tris: [tris[i] for i in order], nodes }
+}
+
+/// How far on a ray enters a box, or `FAR` if it does not before `limit`.
+@inline(always)
+priv fn enters(n: Node, at: simd<f32, 4>, over: simd<f32, 4>, limit: f32) -> f32 {
+    let a: simd<f32, 4> = (n.low - at) * over
+    let b: simd<f32, 4> = (n.high - at) * over
+    let near: f32 = a.min(b).reduce_max()
+    let far: f32 = a.max(b).reduce_min()
+    if near <= far && far >= 0.0 && near < limit { near } else { FAR }
+}
+
+priv fn over_one(x: f32) -> f32 { if x.abs() < 1.0e-12 { 1.0e12 } else { 1.0 / x } }
+
+/// How far on a ray meets a face, and where on it.
+@inline(always)
+fn Tri.met(t: Tri, r: Ray) -> Option<(f32, f32, f32)> {
+    let p: simd<f32, 4> = cross(r.way, t.ac)
+    let det: f32 = dot(t.ab, p)
+    if det.abs() < 1.0e-14 { return .None }
+    let from: simd<f32, 4> = r.at - t.a
+    let u: f32 = dot(from, p) / det
+    if u < 0.0 || u > 1.0 { return .None }
+    let q: simd<f32, 4> = cross(from, t.ab)
+    let v: f32 = dot(r.way, q) / det
+    if v < 0.0 || u + v > 1.0 { return .None }
+    .Some((dot(t.ac, q) / det, u, v))
+}
+
+/// Whether two boxes have any room in common.
+fn boxes_meet(low: simd<f32, 4>, high: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>) -> bool {
+    for k in 0..3u64 { if low.lane(k) > b.lane(k) || a.lane(k) > high.lane(k) { return false } }
+    true
+}
+
+/// The faces whose own boxes have any room in common with this one.
+fn Mesh.around(m: Mesh, low: simd<f32, 4>, high: simd<f32, 4>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let todo: Vec<u32> = [0]
+    while todo.len() > 0 {
+        let n: Node = m.nodes[todo[todo.len() - 1].to_u64()]
+        todo.truncate(todo.len() - 1)
+        if !boxes_meet(low, high, n.low, n.high) { continue }
+        if n.count == 0 { todo.push(n.first); todo.push(n.first + 1); continue }
+        for i in n.first..n.first + n.count {
+            let t: Tri = m.tris[i.to_u64()]
+            let (b, c) = (t.a + t.ab, t.a + t.ac)
+            if boxes_meet(low, high, t.a.min(b).min(c), t.a.max(b).max(c)) { out.push(i) }
+        }
+    }
+    out
+}
+
+/// The first face a ray meets before `limit`; any face at all, if `any` will do.
+pub fn Mesh.strike(m: Mesh, r: Ray, limit: f32, any: bool) -> Option<Struck> {
+    let inverse: simd<f32, 4> = std.simd.f32x4.from_array([over_one(r.way.lane(0)), over_one(r.way.lane(1)), over_one(r.way.lane(2)), 1.0])
+    let best = Struck { t: limit, tri: 0, u: 0.0, v: 0.0 }
+    let found: bool = false
+    let stack: [u32; 64] = [0; 64]
+    let depth: u64 = 0
+    let at: u32 = 0
+    if enters(m.nodes[0], r.at, inverse, limit) == FAR { return .None }
+    loop {
+        let n: Node = m.nodes[at.to_u64()]
+        if n.count > 0 {
+            for i in n.first..n.first + n.count {
+                if m.tris[i.to_u64()].met(r) is .Some(hit) {
+                    let (far, u, v) = hit
+                    if far > 0.0 && far < best.t {
+                        best = Struck { t: far, tri: i, u, v }
+                        found = true
+                        if any { return .Some(best) }
+                    }
+                }
+            }
+        } else {
+            let a: f32 = enters(m.nodes[n.first.to_u64()], r.at, inverse, best.t)
+            let b: f32 = enters(m.nodes[n.first.to_u64() + 1], r.at, inverse, best.t)
+            // The nearer first; the other waits.
+            let near: u32 = if a <= b { n.first } else { n.first + 1 }
+            if a != FAR && b != FAR {
+                stack[depth] = if a <= b { n.first + 1 } else { n.first }
+                depth = depth + 1
+            }
+            if a != FAR || b != FAR { at = near; continue }
+        }
+        if depth == 0 { break }
+        depth = depth - 1
+        at = stack[depth]
+    }
+    if found { .Some(best) } else { .None }
+}

@@ -1,0 +1,180 @@
+namespace packs.core
+
+test "the same seed deals the same pack, and another seed another" {
+    assert dealt(7, 6000) == dealt(7, 6000)
+    assert dealt(7, 6000) != dealt(8, 6000)
+}
+
+test "a pack never has the same token twice, however small the collection" {
+    for of in [5u64, 6, 40, 242, 6000] { for seed in 0..200u64 {
+        let places: Vec<u64> = dealt(seed, of)
+        assert places.len() == CARDS
+        for i in 0..CARDS {
+            assert places[i] < of
+            for k in 0..i { assert places[i] != places[k] }
+        }
+    } }
+}
+
+test "the last card is always rare or better, and grails turn up about as often as they are said to" {
+    let grails: u64 = 0
+    for seed in 0..4000u64 {
+        let last: Tier = Tier.at(dealt(seed, 6000)[CARDS - 1], 6000)
+        assert last.number() >= Tier.Rare.number()
+        if last == .Grail { grails += 1 }
+    }
+    // Six in a hundred of four thousand is 240.
+    assert grails > 180 && grails < 300
+}
+
+test "every place in a ranking has one tier, and the rarest are the fewest" {
+    let many: [u64; 5] = [0, 0, 0, 0, 0]
+    for place in 0..6000u64 { many[Tier.at(place, 6000).number()] += 1 }
+    assert many == [3600, 1680, 540, 150, 30]
+}
+
+/// Pulls the strip from `x` to `to` in `secs`, sixty pictures a second.
+fn pulled(mut p: Play, x: f64, to: f64, secs: f64) {
+    p.press(x, 5.0)
+    let n: u64 = (secs * 60.0).to_u64()
+    for k in 0..=n {
+        p.move_to(x + (to - x) * k.to_f64() / n.to_f64(), 5.0)
+        p.step(1.0 / 60.0)
+    }
+}
+
+fn settled(mut p: Play, secs: f64) { for _ in 0..(secs * 60.0).to_u64() { p.step(1.0 / 60.0) } }
+
+fn sealed() -> Play {
+    let p: Play = Play.new([.Common, .Common, .Uncommon, .Rare, .Grail], 3)
+    settled(mut p, 2.0)
+    p
+}
+
+test "a pack tears as far as it is pulled and stays torn when it is let go" {
+    let p: Play = sealed()
+    pulled(mut p, -4.0, -0.5, 0.6)
+    let torn: f64 = p.foil.torn
+    assert torn > 0.4 && torn < 0.6
+    p.release()
+    settled(mut p, 1.0)
+    assert p.foil.torn == torn
+    assert p.phase == .Sealed
+    // Taken up again, it goes on from there.
+    pulled(mut p, -0.5, 4.5, 0.6)
+    assert p.foil.open()
+}
+
+test "it tears from either end" {
+    let p: Play = sealed()
+    pulled(mut p, 4.0, 0.5, 0.5)
+    assert p.foil.from == .Some(.Right)
+    assert p.foil.torn > 0.4
+}
+
+test "a touch lower down does not tear it" {
+    let p: Play = sealed()
+    p.press(-3.0, -2.0)
+    for k in 0..60u64 { p.move_to(-3.0 + k.to_f64() * 0.1, -2.0); p.step(1.0 / 60.0) }
+    p.release()
+    assert p.foil.torn == 0.0
+}
+
+test "the strip keeps its size however hard it is pulled" {
+    let p: Play = sealed()
+    pulled(mut p, -4.0, 4.5, 0.25)
+    let wide: u64 = ACROSS + 1
+    for _ in 0..90u64 {
+        p.step(1.0 / 60.0)
+        for j in 0..=STRIP { for i in 0..ACROSS {
+            let long: f64 = solids.length(solids.sub(p.foil.strip[j * wide + i + 1], p.foil.strip[j * wide + i]))
+            assert long > 0.0 && long < p.foil.pack.wide / ACROSS.to_f64() * 1.9
+        } }
+    }
+}
+
+test "taps turn the cards over one at a time and then lay them out" {
+    let p: Play = sealed()
+    pulled(mut p, -4.0, 4.5, 0.5)
+    p.release()
+    // A tap does nothing while they are still coming out.
+    p.tap()
+    assert p.phase == .Rising
+    settled(mut p, 2.5)
+    assert p.phase == .Turning { shown: .None }
+    for i in 0..CARDS {
+        p.tap()
+        settled(mut p, 1.2)
+        assert p.phase == .Turning { shown: .Some(i) }
+        // It has come round to face us, give or take how it leans.
+        assert std.f64.abs(p.cards[i].now.yaw) < 0.6
+    }
+    p.tap()
+    settled(mut p, 2.0)
+    assert p.phase == .Spread { held: .None }
+    for i in 0..CARDS {
+        let (x, y) = LENS.seen(p.cards[i].now.at)
+        assert p.over(x, y) == .Some(i)
+        assert std.f64.abs(y) < LENS.half
+    }
+}
+
+test "on any screen, the card being looked at is all in sight and the rest can be picked" {
+    // A phone upright, a tablet upright, a square, a laptop, a phone on its side.
+    for aspect in [0.46f64, 0.75, 1.0, 1.78, 2.16] {
+        let p: Play = sealed()
+        p.fit(aspect)
+        pulled(mut p, -4.0, 4.5, 0.5)
+        p.release()
+        settled(mut p, 2.5)
+        for i in 0..CARDS {
+            p.tap()
+            settled(mut p, 1.6)
+            let f: cards.Frame = p.cards[i].now.frame()
+            for (across, up) in [(-0.5f64, -0.5f64), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+                let (x, y) = p.lens.seen(f.place(solids.v3(across * cards.CARD.wide, up * cards.CARD.tall, 0.0)))
+                assert std.f64.abs(x) < p.lens.half * aspect
+                assert std.f64.abs(y) < p.lens.half
+            }
+        }
+        p.tap()
+        settled(mut p, 2.0)
+        assert p.phase == .Spread { held: .None }
+        for i in 0..CARDS {
+            let (x, y) = p.lens.seen(p.cards[i].now.at)
+            assert p.over(x, y) == .Some(i)
+            assert std.f64.abs(x) < p.lens.half * aspect && std.f64.abs(y) < p.lens.half
+        }
+    }
+}
+
+test "once it is off, the strip falls out of sight, whichever way it was torn" {
+    for onward in [1.0f64, -1.0] {
+        let p: Play = Play.new([.Common, .Common, .Uncommon, .Common, .Rare], 5)
+        settled(mut p, 1.5)
+        p.press(-3.6 * onward, 5.0)
+        for k in 1..=60u64 {
+            p.move_to((-3.6 + 8.0 * k.to_f64() / 60.0) * onward, 5.0)
+            p.step(1.0 / 60.0)
+        }
+        assert p.foil.open()
+        settled(mut p, 2.5)
+        for at in p.foil.strip { assert p.strap.place(at).y < -LENS.half }
+    }
+}
+
+test "no sheet of the pack goes through the other or through the cards" {
+    let f: Foil = Foil.new(PACK, 11)
+    for j in 0..=DOWN { for i in 0..=ACROSS {
+        assert f.body(0, i, j).z > f.body(1, i, j).z
+        let at: solids.V3 = f.body(0, i, j)
+        // Where the cards are, well in from their edges.
+        if std.f64.abs(at.x) < cards.CARD.wide * 0.5 - 0.35 && std.f64.abs(at.y + 0.22) < cards.CARD.tall * 0.5 - 0.6 { assert at.z > 0.1 }
+    } }
+}
+
+test "a stance puts a point somewhere and brings it back" {
+    let f: cards.Frame = cards.Stance { yaw: 0.7, pitch: -0.4, roll: 0.2, size: 1.3, ..cards.Stance.still(solids.v3(1.0, 2.0, 3.0)) }.frame()
+    let p: solids.V3 = solids.v3(0.4, -1.1, 0.6)
+    assert solids.length(solids.sub(f.back(f.place(p)), p)) < 1e-9
+}

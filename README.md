@@ -6,6 +6,7 @@ Named for where blood is made.
 | Package | What it is |
 | --- | --- |
 | `solids` | Closed, painted solids to build a piece from (blocks, beams, bars, balls, hoops, sheets, turned and lofted shapes, bent bars), the checks that they have no holes and are right side out, and the mesh file they are written to |
+| `meshes` | Loose triangles: the first one a ray meets, and where the parts of a thing go through each other that should not |
 | `easel` | Draws a solid to a picture, with any face seen from behind in red, and holds the stories: a named solid, and whether it is meant to be sound |
 | `stories` | The storybook: a window on a list of stories, or pictures of them without one |
 | `solid-stories` | The storybook of every shape in `solids`: a program, not for other projects to fetch |
@@ -14,8 +15,10 @@ Named for where blood is made.
 | `power` | Sharing out power that may run short: loads in priority order, batteries, and a grid that cuts the least important load first and brings it back slowly |
 | `widgets` | Things to press and read, laid over a scene your project draws: lettering from a TrueType font, panes of smoked glass, a meter of how fast it is all going, and a tray for finding and doing things |
 | `arcade.core` | A vending machine for packs of cards, in `arcade/`: its sizes, parts and lamps, how a pack is pushed off its shelf and falls, what is pressed where, and what is wrong with one whose sizes do not work. Your project draws it |
+| `packs-core` | A booster pack of those cards, in `packs/`: which of a ranked collection's tokens are dealt into one, foil that tears where a finger pulls it, how the cards come out, and what it all sounds like. Your project draws it and plays the sound |
+| `wallet` | Whoever is visiting a web page, by the wallet in their browser: which wallets there are, the address one gives, words for it to sign, and the chip and tray offers that show it. Two small scripts beside it do the talking |
 
-`easel`, `solids`, `cards`, `prints`, `power`, `widgets` and `arcade.core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `meshes`, `cards`, `prints`, `power`, `widgets`, `arcade.core`, `packs-core` and `wallet` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh
@@ -46,6 +49,16 @@ then has a slider and a Play button under it. Call `stories.told_dialled` instea
 that makes the named story again with its dial at so much; for a picture, the dial goes after the
 file. A story's `tints` say what its paints look like, for any that ought to look like something.
 
+## Parts that run into each other
+
+`meshes.crossings` finds where the parts of something built up out of many go through one another. Make
+a `meshes.Body` of each part's triangles, and give it the pairs that should be clear of each other,
+leaving out any that are fastened together or let into one another. It says which two cross, where,
+and how big the place is. Parts that only rest on each other do not cross.
+
+It does not find a part that is wholly inside another, nor one that runs into itself. `Looking` says
+how fine it looks; its defaults suit things about 1 across.
+
 ## Cards
 
 `prints` makes the pictures, once for each card, and `cards` says where the card is and how it shines,
@@ -74,6 +87,19 @@ shader needs of your scene, so that the glass can blur it, is said above it.
 - **Tray.** Whenever `stale`, look at `path` and `query` and hand it what there is to offer with
   `offered`. `take` and `touch` give back the id of what was taken. Where `field` says, put something
   that can be typed in, and tell the tray what is `typed`; a page has the browser's own text box, unseen.
+
+## Wallet
+
+`wallet.blood` keeps who is visiting and decides what to ask; `wallet.js` asks it and passes back the answer.
+
+- **Script.** Give `wallets` what to call with the wallets there are (`Wallet.has`) and with each answer
+  (`Wallet.did` for 0 to 2; 11 to 13 are about signing), and the name to remember the wallet under. Pages
+  that share a name and a site share the visitor. Hand what it gives back whatever `Wallet.asked` says.
+- **Show.** `Wallet.chip` is who is visiting. Take the tray to the step `wallet.STEP`, hand it `offers` and
+  `hint`, and give what is taken to `took` first.
+- **Sign.** `Wallet.sign` has the wallet sign some words, which is not a transaction and costs nothing.
+- **Sell.** Nothing in `wallet.js` can send a transaction. A page that sells something also takes a copy of
+  `spend.js` and passes `more: spend`.
 
 ## Patterns
 

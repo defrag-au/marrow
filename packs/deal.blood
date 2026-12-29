@@ -1,0 +1,119 @@
+namespace packs.core
+
+// What is in a pack. A collection is only ever seen here as so many tokens in order of rarity, the rarest
+// first, so any collection that somebody has ranked can be dealt from. The same seed deals the same pack.
+
+/// Numbers that look like chance and are the same every time for one seed.
+pub struct Dice { state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed } }
+
+@overflow(wrap)
+pub fn Dice.next(mut d: Dice) -> u64 {
+    d.state = d.state + 0x9e3779b97f4a7c15u64
+    let z: u64 = d.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+/// From 0 up to but not including 1.
+pub fn Dice.unit(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740992.0 }
+
+pub fn Dice.within(mut d: Dice, low: f64, high: f64) -> f64 { low + (high - low) * d.unit() }
+
+/// One of `n`, counted from nought.
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 requires n > 0 { std.num.min((d.unit() * n.to_f64()).to_u64(), n - 1) }
+
+/// How rare a card is. PROPOSED: the tiers are this program's, worked out from a token's place in its
+/// collection's own ranking. No collection has said it has them.
+@derive(Copy, Eq, std.Json)
+pub enum Tier { Common, Uncommon, Rare, Epic, Grail }
+
+/// Commonest first.
+pub const TIERS: [Tier; 5] = [.Common, .Uncommon, .Rare, .Epic, .Grail]
+
+/// The share of a collection that is this rare or rarer.
+pub fn Tier.share(t: Tier) -> f64 {
+    match t { .Common => 1.0, .Uncommon => 0.40, .Rare => 0.12, .Epic => 0.03, .Grail => 0.005 }
+}
+
+pub fn Tier.number(t: Tier) -> u64 {
+    match t { .Common => 0, .Uncommon => 1, .Rare => 2, .Epic => 3, .Grail => 4 }
+}
+
+pub fn Tier.word(t: Tier) -> str {
+    match t { .Common => "Common", .Uncommon => "Uncommon", .Rare => "Rare", .Epic => "Epic", .Grail => "Grail" }
+}
+
+/// The places in the ranking that are this tier: from the first up to but not including the second,
+/// counted from nought. Empty in a collection too small to have any.
+pub fn Tier.places(t: Tier, of: u64) -> (u64, u64) {
+    let n: u64 = t.number()
+    let ends: u64 = (t.share() * of.to_f64()).to_u64()
+    let starts: u64 = if n == 4 { 0 } else { (TIERS[n + 1].share() * of.to_f64()).to_u64() }
+    (starts, ends)
+}
+
+/// The tier of the token at `place`, counted from nought.
+pub fn Tier.at(place: u64, of: u64) -> Tier requires place < of {
+    for back in 0..5u64 {
+        let t: Tier = TIERS[4 - back]
+        let (_, ends) = t.places(of)
+        if place < ends { return t }
+    }
+    .Common
+}
+
+/// How many cards a pack has.
+pub const CARDS: u64 = 5
+
+/// One of a pack's places, and how likely it is to hold each tier. PROPOSED, all of them.
+@derive(Copy)
+pub enum Slot { Plain, Better, Hit }
+
+pub fn Slot.odds(s: Slot) -> [f64; 5] {
+    match s {
+        .Plain => [0.72, 0.28, 0.0, 0.0, 0.0]
+        .Better => [0.0, 0.80, 0.20, 0.0, 0.0]
+        .Hit => [0.0, 0.0, 0.74, 0.20, 0.06]
+    }
+}
+
+/// In the order the cards are turned over, so that the best is last.
+pub const SLOTS: [Slot; 5] = [.Plain, .Plain, .Plain, .Better, .Hit]
+
+fn Slot.rolled(s: Slot, mut dice: Dice) -> Tier {
+    let left: f64 = dice.unit()
+    let odds: [f64; 5] = s.odds()
+    let last: Tier = .Common
+    for i in 0..5u64 {
+        if odds[i] <= 0.0 { continue }
+        last = TIERS[i]
+        if left < odds[i] { return last }
+        left -= odds[i]
+    }
+    last
+}
+
+/// The places in the ranking that a pack's cards come from, in the order they are turned over.
+pub fn dealt(seed: u64, of: u64) -> Vec<u64> requires of >= CARDS {
+    let dice: Dice = Dice.new(seed)
+    let out: Vec<u64> = []
+    for s in SLOTS {
+        let tier: Tier = s.rolled(mut dice)
+        // A small collection may have none this rare: the next tier down has more.
+        let (low, high) = tier.places(of)
+        while low >= high && tier.number() > 0 {
+            tier = TIERS[tier.number() - 1]
+            let (l, h) = tier.places(of)
+            low = l
+            high = h
+        }
+        let place: u64 = low + dice.below(std.num.max(high - low, 1))
+        // Never the same token twice in one pack.
+        while out.contains(place) { place = (place + 1) % of }
+        out.push(place)
+    }
+    out
+}

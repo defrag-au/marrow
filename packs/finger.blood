@@ -1,0 +1,43 @@
+namespace packs.core
+
+// A finger that opens a pack by itself, the same way every time: for films, and for holding one picture of
+// a moment against another.
+
+/// How far between `a` and `b` something is that starts at `from` seconds and is there at `to`.
+fn glide(t: f64, a: f64, b: f64, from: f64, to: f64) -> f64 {
+    let k: f64 = std.num.clamp((t - from) / (to - from), 0.0, 1.0)
+    a + (b - a) * k * k * (3.0 - 2.0 * k)
+}
+
+/// When it first taps, and how long between.
+const TAPS: f64 = 5.4
+const EACH: f64 = 2.1
+
+/// Where it is `t` seconds in, and whether it is down.
+pub fn finger(t: f64) -> (f64, f64, bool) {
+    if t < 1.4 { return (glide(t, 3.0, -3.9, 0.2, 1.3), glide(t, -3.0, 5.1, 0.2, 1.3), false) }
+    if t < 2.9 { return (glide(t, -3.9, 4.6, 1.5, 2.8), 5.1 + 0.5 * std.f64.sin((t - 1.5) * 2.0), true) }
+    // Then it taps, and looks each card over in between.
+    let after: f64 = t - TAPS
+    let n: f64 = std.f64.floor(after / EACH)
+    let part: f64 = after - n * EACH
+    // It keeps still while it is down, or it would be a drag and not a tap.
+    let moves: f64 = std.num.max(part - 0.12, 0.0)
+    if after < 0.0 { return (glide(t, 4.6, 0.0, 2.9, 4.4), glide(t, 5.0, 1.2, 2.9, 4.4), false) }
+    (std.f64.sin(moves * std.f64.PI * 2.0 / (EACH - 0.12)) * 4.2, 1.2 * std.f64.cos(moves * std.f64.PI * 2.0 / (EACH - 0.12)), part < 0.07 && n < 7.0)
+}
+
+/// Goes on from `from` to `to` seconds, the finger doing what it does. `down` is whether it was, and is.
+pub fn Play.by_itself(mut p: Play, from: f64, to: f64, mut down: bool) {
+    let step: f64 = 1.0 / 120.0
+    let n: u64 = ((to - from) / step + 0.5).to_u64()
+    for k in 0..n {
+        let (x, y, pressed) = finger(from + (k + 1).to_f64() * step)
+        p.move_to(x, y)
+        if pressed && !down { p.press(x, y) }
+        if !pressed && down { p.release() }
+        down = pressed
+        p.step(step)
+        p.sounds.clear()
+    }
+}

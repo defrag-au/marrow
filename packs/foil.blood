@@ -1,0 +1,291 @@
+namespace packs.core
+
+// The pack itself. Two sheets of foil pressed together at the top and the bottom, puffed out by what is
+// between them, and a line under the top crimp where they tear. The strip above that line is a cloth:
+// where it is torn it hangs from whatever holds it, and where it is not it is still the pack.
+//
+// Centimetres, seconds. x is to the right, y up and z toward whoever is looking.
+
+@derive(Copy)
+pub struct Pack {
+    pub wide: f64
+    pub tall: f64
+    /// How much is pressed flat at each end.
+    pub crimp: f64
+    /// How far out each sheet puffs.
+    pub puff: f64
+    /// How far below the top it tears.
+    pub tear: f64
+    /// How far the mouth gapes, once it has one.
+    pub gape: f64
+}
+
+pub const PACK: Pack = Pack { wide: 7.3, tall: 12.4, crimp: 1.0, puff: 0.46, tear: 1.42, gape: 0.42 }
+
+/// How finely the sheets and the strip are cut up.
+pub const ACROSS: u64 = 72
+pub const DOWN: u64 = 84
+pub const STRIP: u64 = 8
+
+fn smooth(low: f64, high: f64, x: f64) -> f64 {
+    let t: f64 = std.num.clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@overflow(wrap)
+fn hash(x: i64, y: i64, seed: u64) -> f64 {
+    let h: u64 = x.to_u64() * 0x9e3779b97f4a7c15u64 ^ y.to_u64() * 0xc2b2ae3d27d4eb4fu64 ^ seed * 0x165667b19e3779f9u64
+    h = (h ^ (h >> 29)) * 0xbf58476d1ce4e5b9u64
+    h = h ^ (h >> 32)
+    (h & 0xffffff).to_f64() / 16777215.0
+}
+
+/// Smooth noise, -1 to 1.
+pub fn noise(x: f64, y: f64, seed: u64) -> f64 {
+    let (fx, fy) = (std.f64.floor(x), std.f64.floor(y))
+    let (i, j) = (fx.to_i64(), fy.to_i64())
+    let (u, v) = (smooth(0.0, 1.0, x - fx), smooth(0.0, 1.0, y - fy))
+    let a: f64 = hash(i, j, seed) * (1.0 - u) + hash(i + 1, j, seed) * u
+    let b: f64 = hash(i, j + 1, seed) * (1.0 - u) + hash(i + 1, j + 1, seed) * u
+    (a * (1.0 - v) + b * v) * 2.0 - 1.0
+}
+
+/// A crease: sharp along its top and wide at its foot, 0 to 1.
+fn crease(n: f64) -> f64 {
+    let r: f64 = 1.0 - std.f64.abs(n)
+    r * r * r
+}
+
+/// How far up the sheet, 0 to 1, it tears at `u` across. Never straight.
+pub fn Pack.torn_at(p: Pack, u: f64, seed: u64) -> f64 {
+    1.0 - (p.tear + 0.055 * noise(u * 8.0, 3.5, seed) + 0.03 * noise(u * 31.0, 9.5, seed)) / p.tall
+}
+
+/// Where the sheet that is `side` of the middle, 1 or -1, lies with nothing done to it.
+pub fn Pack.lies(p: Pack, u: f64, v: f64, side: f64, seed: u64) -> solids.V3 {
+    let (x, y) = ((u - 0.5) * p.wide, (v - 0.5) * p.tall)
+    let end: f64 = std.num.max(std.num.min(v, 1.0 - v) * p.tall - p.crimp, 0.0)
+    let edge: f64 = std.num.min(u, 1.0 - u) * p.wide
+    let (from_end, from_edge) = (std.num.clamp(end / 2.0, 0.0, 1.0), std.num.clamp(edge / 1.0, 0.0, 1.0))
+    // Steep where it leaves the crimp and the fold, flat over the cards.
+    let full: f64 = std.f64.sqrt(from_end * (2.0 - from_end)) * std.f64.sqrt(from_edge * (2.0 - from_edge))
+    let own: u64 = seed * 2 + (if side > 0.0 { 1u64 } else { 0u64 })
+    // Pressing the ends flat gathers the foil into creases that run in from them and die away.
+    let gathered: f64 = std.f64.exp(-end / 1.5) * smooth(0.0, 0.25, end)
+    let bent: f64 = u * 9.0 + 0.7 * noise(u * 3.0, v * 7.0, own)
+    let folds: f64 = 0.17 * gathered * (crease(noise(bent, v * 2.0, own)) - 0.35)
+    // The long folds down each side pucker the other way.
+    let pucker: f64 = 0.075 * std.f64.exp(-edge / 0.55) * smooth(0.0, 0.2, edge) * noise(u * 2.0, v * 16.0, own + 7)
+    let loose: f64 = 0.055 * full * noise(u * 3.6, v * 5.2, own + 13) + 0.028 * full * crease(noise(u * 6.0 + v * 5.0, v * 9.0 - u * 3.0, own + 29))
+    let z: f64 = std.num.max(p.puff * full + folds + pucker + loose, 0.012)
+    solids.v3(x * (1.0 - 0.018 * full), y, z * side)
+}
+
+/// Which end of the line it was torn from.
+@derive(Copy, Eq)
+pub enum From { Left, Right }
+
+/// How the strip behaves as cloth. PROPOSED, by eye.
+@derive(Copy)
+struct Cloth {
+    fall: f64
+    /// What is left of a point's speed after a second.
+    keeps: f64
+    rounds: u64
+    /// How strongly it keeps its lengths, and how strongly it stays flat: foil holds a curl.
+    firm: f64
+    stiff: f64
+    step: f64
+}
+
+const CLOTH: Cloth = Cloth { fall: 420.0, keeps: 0.12, rounds: 10, firm: 0.95, stiff: 0.22, step: 1.0 / 240.0 }
+
+/// How a tear goes along: it holds until it is pulled hard enough, then runs until it has caught up.
+@derive(Copy)
+struct Grip {
+    /// How far ahead the hand gets before it gives, at least and at most.
+    least: f64
+    most: f64
+    /// The fastest it runs.
+    runs: f64
+}
+
+const GRIP: Grip = Grip { least: 0.03, most: 0.26, runs: 85.0 }
+
+/// The pack's foil, as it is at one moment. All of it is where it would be if the pack stood still in the
+/// middle; the strip is where it really is once it is off.
+pub struct Foil {
+    pub pack: Pack
+    pub seed: u64
+    /// Where both sheets of the body lie, row by row from the bottom, front and then back.
+    lies: Vec<solids.V3>
+    /// How far up each column of the body ends.
+    pub ends: Vec<f64>
+    /// The strip's points, from the tear up, row by row; where they were a step ago, and where they lay.
+    pub strip: Vec<solids.V3>
+    was: Vec<solids.V3>
+    lay: Vec<solids.V3>
+    /// How long it is between points of the strip.
+    side: f64
+    rise: f64
+    pub from: Option<From>
+    /// How far along it is torn, 0 to 1 of the width from where it began.
+    pub torn: f64
+    running: bool
+    /// How fast it is tearing now, centimetres a second.
+    pub ripping: f64
+    /// How wide the mouth is open, 0 to 1.
+    pub mouth: f64
+    left_over: f64
+}
+
+pub fn Foil.new(pack: Pack, seed: u64) -> Foil {
+    let ends: Vec<f64> = []
+    for i in 0..=ACROSS { ends.push(pack.torn_at(i.to_f64() / ACROSS.to_f64(), seed)) }
+    let lies: Vec<solids.V3> = []
+    for side in [1.0f64, -1.0] { for j in 0..=DOWN { for i in 0..=ACROSS {
+        lies.push(pack.lies(i.to_f64() / ACROSS.to_f64(), ends[i] * j.to_f64() / DOWN.to_f64(), side, seed))
+    } } }
+    let lay: Vec<solids.V3> = []
+    for j in 0..=STRIP { for i in 0..=ACROSS {
+        let v: f64 = ends[i] + (1.0 - ends[i]) * j.to_f64() / STRIP.to_f64()
+        let at: solids.V3 = pack.lies(i.to_f64() / ACROSS.to_f64(), v, 1.0, seed)
+        // Both sheets are one here, so it goes down the middle.
+        lay.push(solids.v3(at.x, at.y, at.z * 0.5))
+    } }
+    Foil {
+        pack, seed, lies: move lies, ends: move ends, strip: lay.clone(), was: lay.clone(), lay: move lay
+        side: pack.wide / ACROSS.to_f64(), rise: pack.tear / STRIP.to_f64(), from: .None, torn: 0.0, running: false, ripping: 0.0, mouth: 0.0, left_over: 0.0
+    }
+}
+
+pub fn Foil.open(f: Foil) -> bool { f.torn >= 1.0 }
+
+/// How far along the tear a place across the pack is, 0 to 1 from where it began.
+pub fn Foil.along(f: Foil, u: f64) -> f64 { if f.from is .Some(.Right) { 1.0 - u } else { u } }
+
+/// Where the tear has got to, in the pack's own place.
+pub fn Foil.tip(f: Foil) -> solids.V3 {
+    let u: f64 = if f.from is .Some(.Right) { 1.0 - f.torn } else { f.torn }
+    solids.v3((u - 0.5) * f.pack.wide, (f.pack.torn_at(u, f.seed) - 0.5) * f.pack.tall, 0.05)
+}
+
+/// Whether a column of the strip has come away from the body. All of them have once it is open.
+fn Foil.loose(f: Foil, i: u64) -> bool { f.open() || f.along(i.to_f64() / ACROSS.to_f64()) < f.torn }
+
+/// A hand pulls the corner it tore from to `hand`, having pulled as far as `pulled` along, 0 to 1.
+pub fn Foil.pull(mut f: Foil, pulled: f64, dt: f64) {
+    let ahead: f64 = (std.num.min(pulled, 1.02) - f.torn) * f.pack.wide
+    let holds: f64 = GRIP.least + (GRIP.most - GRIP.least) * (0.5 + 0.5 * noise(f.torn * 23.0, 1.5, f.seed + 3))
+    if ahead > holds { f.running = true }
+    if ahead < 0.01 { f.running = false }
+    let went: f64 = if f.running { std.num.min(ahead, GRIP.runs * dt) } else { 0.0 }
+    f.torn += std.num.max(went, 0.0) / f.pack.wide
+    f.ripping = std.num.max(went, 0.0) / std.num.max(dt, 1e-6)
+    // The last of it goes by itself.
+    if f.torn > 0.965 { f.torn = 1.0; f.running = false }
+}
+
+fn drawn(mut at: Vec<solids.V3>, a: u64, b: u64, long: f64, firm: f64, fixed_a: bool, fixed_b: bool) {
+    if fixed_a && fixed_b { return }
+    let way: solids.V3 = solids.sub(at[b], at[a])
+    let is: f64 = std.num.max(solids.length(way), 1e-6)
+    let by: solids.V3 = solids.mul(way, (is - long) / is * firm)
+    if fixed_a { at[b] = solids.sub(at[b], by) } else if fixed_b { at[a] = solids.add(at[a], by) } else {
+        at[a] = solids.add(at[a], solids.mul(by, 0.5))
+        at[b] = solids.sub(at[b], solids.mul(by, 0.5))
+    }
+}
+
+/// How many columns a hand has hold of.
+const HELD: u64 = 4
+
+/// The strip goes on by `dt`. The rest of the pack is moved by `off`; `hand` is where the corner is held.
+pub fn Foil.sway(mut f: Foil, dt: f64, off: solids.V3, hand: Option<solids.V3>) {
+    f.left_over = std.num.min(f.left_over + dt, 0.05)
+    while f.left_over >= CLOTH.step {
+        f.left_over -= CLOTH.step
+        f.swayed(CLOTH.step, off, hand)
+    }
+}
+
+fn Foil.swayed(mut f: Foil, dt: f64, off: solids.V3, hand: Option<solids.V3>) {
+    let row: u64 = ACROSS + 1
+    let keeps: f64 = std.f64.pow(CLOTH.keeps, dt)
+    let fixed: Vec<bool> = []
+    for i in 0..row { fixed.push(!f.loose(i)) }
+    // The corner the hand has is the one it began at, near the top.
+    let first: u64 = if f.from is .Some(.Right) { ACROSS } else { 0 }
+    for j in 0..=STRIP { for i in 0..row {
+        let k: u64 = j * row + i
+        if fixed[i] {
+            f.strip[k] = solids.add(f.lay[k], off)
+            f.was[k] = f.strip[k]
+            continue
+        }
+        let at: solids.V3 = f.strip[k]
+        let went: solids.V3 = solids.mul(solids.sub(at, f.was[k]), keeps)
+        f.was[k] = at
+        f.strip[k] = solids.add(solids.add(at, went), solids.v3(0.0, -CLOTH.fall * dt * dt, 0.0))
+    } }
+    for _ in 0..CLOTH.rounds {
+        if hand is .Some(h) {
+            for n in 0..HELD {
+                let i: u64 = if first == 0 { n } else { ACROSS - n }
+                if fixed[i] { continue }
+                for j in 2..=STRIP {
+                    let k: u64 = j * row + i
+                    let own: solids.V3 = solids.sub(f.lay[k], f.lay[(STRIP / 2) * row + first])
+                    let to: solids.V3 = solids.add(h, solids.v3(own.x * 0.6, own.y, own.z - own.x * (if first == 0 { 0.6 } else { -0.6 })))
+                    f.strip[k] = solids.add(f.strip[k], solids.mul(solids.sub(to, f.strip[k]), 0.55))
+                }
+            }
+        }
+        for j in 0..=STRIP { for i in 0..row {
+            let k: u64 = j * row + i
+            if i < ACROSS { drawn(mut f.strip, k, k + 1, f.side, CLOTH.firm, fixed[i], fixed[i + 1]) }
+            if j < STRIP { drawn(mut f.strip, k, k + row, f.rise, CLOTH.firm, fixed[i], fixed[i]) }
+            if i < ACROSS && j < STRIP {
+                let slant: f64 = std.f64.hypot(f.side, f.rise)
+                drawn(mut f.strip, k, k + row + 1, slant, CLOTH.firm * 0.6, fixed[i], fixed[i + 1])
+                drawn(mut f.strip, k + 1, k + row, slant, CLOTH.firm * 0.6, fixed[i + 1], fixed[i])
+            }
+            // Points further off keep it from folding up small.
+            if i + 4 <= ACROSS { drawn(mut f.strip, k, k + 4, f.side * 3.94, CLOTH.stiff, fixed[i], fixed[i + 4]) }
+            if j + 4 <= STRIP { drawn(mut f.strip, k, k + 4 * row, f.rise * 4.0, CLOTH.stiff, fixed[i], fixed[i]) }
+        } }
+    }
+    f.held_in(first, fixed)
+}
+
+/// The furthest apart two neighbours along the strip may ever get, in lengths of where they lay.
+const MOST: f64 = 1.25
+
+/// Foil does not stretch. A quick tear frees more of the strip at once than the rounds above can pull
+/// along, so whatever is still too long is drawn in, from the tear out to the end the hand has.
+fn Foil.held_in(mut f: Foil, first: u64, fixed: Vec<bool>) {
+    let row: u64 = ACROSS + 1
+    for j in 0..=STRIP { for n in 0..ACROSS {
+        let (near, far) = if first == 0 { (ACROSS - n, ACROSS - n - 1) } else { (n, n + 1) }
+        if fixed[far] { continue }
+        let way: solids.V3 = solids.sub(f.strip[j * row + far], f.strip[j * row + near])
+        let long: f64 = solids.length(way)
+        if long > f.side * MOST { f.strip[j * row + far] = solids.add(f.strip[j * row + near], solids.mul(way, f.side * MOST / long)) }
+    } }
+}
+
+/// How far out the mouth gapes at `u` across, for one sheet.
+fn Foil.gapes(f: Foil, u: f64) -> f64 {
+    // A pack only opens as far as it is torn, and a little less right at the tear.
+    let behind: f64 = smooth(0.0, 0.30, f.torn - f.along(u))
+    f.pack.gape * std.f64.sqrt(std.num.max(4.0 * u * (1.0 - u), 0.0)) * behind * (0.35 + 0.65 * f.mouth)
+}
+
+/// Where a point of the body is: `side` 0 for the front sheet and 1 for the back.
+pub fn Foil.body(f: Foil, side: u64, i: u64, j: u64) -> solids.V3 {
+    let at: solids.V3 = f.lies[(side * (DOWN + 1) + j) * (ACROSS + 1) + i]
+    let u: f64 = i.to_f64() / ACROSS.to_f64()
+    let below: f64 = (1.0 - j.to_f64() / DOWN.to_f64()) * f.pack.tall
+    let out: f64 = f.gapes(u) * std.f64.exp(-below * below / 5.0)
+    solids.v3(at.x, at.y, if side == 0 { at.z + out } else { at.z - out })
+}

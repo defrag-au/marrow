@@ -1,0 +1,8 @@
+/// Surfaces made of triangles: what a ray meets of one, and whether one solid goes through another. It asks for nothing
+/// from its host.
+Package {
+    name: "meshes"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Scheduler]
+}

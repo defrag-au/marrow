@@ -1,0 +1,95 @@
+namespace meshes
+
+/// A number from nought to one, the next each time it is asked.
+fn chance(mut seed: u64) -> f32 {
+    seed = (seed * 48271) % 2147483647
+    seed.to_f32() / 2147483648.0
+}
+
+fn anywhere(mut seed: u64, wide: f32) -> simd<f32, 4> {
+    let (x, y, z) = (chance(mut seed), chance(mut seed), chance(mut seed))
+    times(v3(x - 0.5, y - 0.5, z - 0.5), wide)
+}
+
+/// A block between two corners.
+fn block(low: simd<f32, 4>, high: simd<f32, 4>) -> Vec<Tri> {
+    let at: Vec<simd<f32, 4>> = [v3(if i & 1 == 0 { low.lane(0) } else { high.lane(0) }, if i & 2 == 0 { low.lane(1) } else { high.lane(1) }, if i & 4 == 0 { low.lane(2) } else { high.lane(2) }) for i in 0..8u64]
+    let out: Vec<Tri> = []
+    for (a, b, c, d) in [(0u64, 2u64, 3u64, 1u64), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)] {
+        out.push(Tri.flat(at[a], at[b], at[c], 0, out.len().to_u32()))
+        out.push(Tri.flat(at[a], at[c], at[d], 0, out.len().to_u32()))
+    }
+    out
+}
+
+fn cube(at: simd<f32, 4>, r: f32) -> Body { Body.of(block(at - v3(r, r, r), at + v3(r, r, r))) }
+
+/// In how many places a small cube there goes into a large one in the middle.
+fn into(at: simd<f32, 4>) -> u64 needs { std.tasks.Tasks } { crossings([cube(v3(0.0, 0.0, 0.0), 0.5), cube(at, 0.2)], [(0, 1)], Looking {}).len() }
+
+test "a ray meets the face it would if every one were tried" {
+    let seed: u64 = 20261228
+    let tris: Vec<Tri> = [{
+        let a: simd<f32, 4> = anywhere(mut seed, 2.0)
+        Tri.flat(a, a + anywhere(mut seed, 0.5), a + anywhere(mut seed, 0.5), 0, i.to_u32())
+    } for i in 0..400u64]
+    let m: Mesh = Mesh.boxed(tris)
+    let met: u64 = 0
+    for _ in 0..1200u64 {
+        let ray = Ray { at: anywhere(mut seed, 3.0), way: unit(anywhere(mut seed, 1.0)) }
+        let first: Option<(f32, u32)> = .None
+        for t in tris {
+            if t.met(ray) is .Some(hit) {
+                let far: f32 = hit.0
+                let nearer: bool = match first { .Some(f) => far < f.0, .None => true }
+                if far > 0.0 && nearer { first = .Some((far, t.nth)) }
+            }
+        }
+        match (m.strike(ray, FAR, false), first) {
+            (.Some(h), .Some(f)) => { met += 1; assert h.t == f.0 && m.tris[h.tri.to_u64()].nth == f.1 }
+            (.None, .None) => {}
+            _ => assert false
+        }
+        assert m.strike(ray, FAR, true).is_some() == first.is_some()
+    }
+    // Enough of them did for that to mean something, and enough did not.
+    assert met > 100 && met < 500
+}
+
+test "a ray goes no further than it is let" {
+    let m: Mesh = Mesh.boxed(block(v3(-1.0, -1.0, -1.0), v3(1.0, 1.0, 1.0)))
+    let ray = Ray { at: v3(-3.0, 0.1, 0.2), way: v3(1.0, 0.0, 0.0) }
+    assert m.strike(ray, 1.9, false) is .None
+    assert m.strike(ray, 2.1, false) is .Some(_)
+}
+
+test "what goes into a thing is found" { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    assert into(v3(0.5, 0.1, 0.1)) > 0
+    assert into(v3(0.0, 0.0, 0.6)) > 0
+    assert into(v3(0.5, 0.5, 0.5)) > 0
+    // A hundredth of the way in.
+    assert into(v3(0.03, 0.04, 0.69)) > 0
+} }
+
+test "what rests on a thing, or is beside it, is not in it" { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    assert into(v3(0.0, 0.0, 0.7)) == 0
+    // Flush with a side as well, and hanging off the edge.
+    assert into(v3(0.3, 0.0, 0.7)) == 0
+    assert into(v3(0.45, 0.02, 0.7)) == 0
+    assert into(v3(0.8, 0.0, 0.0)) == 0
+} }
+
+test "a rod right through a thing goes in at one place and out at another" { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    let rod: Body = Body.of(block(v3(-2.0, -0.05, -0.03), v3(2.0, 0.05, 0.07)))
+    let found: Vec<Crossing> = crossings([cube(v3(0.0, 0.0, 0.0), 0.5), move rod], [(0, 1)], Looking {})
+    assert found.len() == 2
+    for c in found { assert c.a == 0 && c.b == 1 && (c.at.lane(0).abs() - 0.5).abs() < 0.01 && c.big > 0.1 && c.big < 0.2 }
+} }
+
+test "only the pairs that are asked about are looked at" { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    let all: Vec<Body> = [cube(v3(0.0, 0.0, 0.0), 0.5), cube(v3(0.5, 0.0, 0.0), 0.2), cube(v3(-0.5, 0.1, 0.0), 0.2)]
+    assert crossings(all, [], Looking {}).len() == 0
+    let found: Vec<Crossing> = crossings(all, [(0, 2), (1, 2)], Looking {})
+    assert found.len() > 0
+    for c in found { assert c.a == 0 && c.b == 2 }
+} }

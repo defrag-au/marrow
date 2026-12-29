@@ -1,0 +1,11 @@
+/// Whoever is visiting a web page, by the wallet in their browser: which wallets there are, the address one gives, and
+/// words for it to sign, with a chip and a tray's offers to show it by. `wallet.js` beside it is the way to the wallet,
+/// and `spend.js` is only for a page that sells something. A page's build takes a copy of what it uses.
+Package {
+    name: "wallet"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "widgets", caps: [] }
+    ]
+}
