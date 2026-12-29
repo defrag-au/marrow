@@ -1,0 +1,107 @@
+namespace wallet
+
+// Whoever is visiting, by their wallet. Only its address is asked for here, and words to be signed are passed on.
+// `wallet.js` does the talking to it, and does only what is put in `asks`.
+
+@derive(Copy, Eq)
+pub enum Link { Away, Asking, Here }
+
+/// How long something that went wrong is said for, in seconds.
+pub const TELLS: f32 = 7.0
+
+pub struct Wallet {
+    /// The wallets this browser has: what each goes by and what it is called.
+    pub found: Vec<(str, str)>
+    pub link: Link
+    /// What the one that was asked is called, and the address it gave.
+    pub name: str
+    pub who: str
+    /// What went wrong, and for how much longer to say so.
+    pub said: str
+    pub secs: f32
+    /// What `wallet.js` is to do next.
+    asks: str
+}
+
+/// One that was let in before is asked for again, which it answers without troubling anybody.
+pub fn Wallet.new() -> Wallet { Wallet { found: [], link: .Away, name: "", who: "", said: "", secs: 0.0, asks: "again" } }
+
+/// An address as people have it: how it starts and how it ends.
+pub fn short(who: str) -> str { if who.len() < 14 { who.clone() } else { "${who[0..6]}…${who[who.len() - 4..who.len()]}" } }
+
+/// Whether something is an address on a chain like Ethereum, in small letters.
+pub fn address(s: str) -> bool {
+    if s.len() != 42 || !s.starts_with("0x") { return false }
+    for i in 2..s.len() { let b: u8 = s.byte(i); if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false } }
+    true
+}
+
+/// The same in small letters, as wallets give addresses in both.
+fn lowered(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b: u8 = s.byte(i); out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b }) }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+/// The wallets there are, two lines to each.
+pub fn Wallet.has(mut w: Wallet, lines: str) {
+    let parts: Vec<str> = lines.split("\n")
+    w.found = [(parts[i * 2].clone(), parts[i * 2 + 1].clone()) for i in 0..parts.len() / 2]
+}
+
+pub fn Wallet.connect(mut w: Wallet, id: str) {
+    for f in w.found { if f.0 == id { w.name = f.1.clone(); w.link = .Asking; w.secs = 0.0; w.asks = "connect\n$id" } }
+}
+
+pub fn Wallet.leave(mut w: Wallet) { w.link = .Away; w.who = ""; w.asks = "forget" }
+
+/// What came of it. `kind` is 0 for an address, or none if the wallet has been closed to this page, 1 if whoever was
+/// asked said no, and 2 for something that went wrong. An address may also come unasked, when another is chosen in the
+/// wallet. True if whoever is visiting has changed.
+pub fn Wallet.did(mut w: Wallet, kind: u32, words: str) -> bool {
+    let before: str = w.who.clone()
+    if kind == 0 {
+        let who: str = lowered(words)
+        w.link = if address(who) { .Here } else { .Away }
+        w.who = if address(who) { who } else { "" }
+        w.secs = 0.0
+    } else {
+        // Whoever said no knows that they did.
+        if kind == 2 { w.said = if words.is_empty() { "The wallet did not answer." } else { words.clone() }; w.secs = TELLS }
+        w.link = if w.who.is_empty() { .Away } else { .Here }
+    }
+    w.who != before
+}
+
+/// Has whoever is visiting sign some words as `who`. `wallet.js` tells the page what came of it, as 11 and the
+/// signature, 12 if they said no, or 13 and what went wrong.
+pub fn Wallet.sign(mut w: Wallet, who: str, words: str) { w.asks = "sign\n$who\n$words" }
+
+pub fn Wallet.asked(mut w: Wallet) -> str { let s: str = w.asks.clone(); w.asks = ""; s }
+
+test "a wallet is connected, changes to another address, and is closed" {
+    let w = Wallet.new()
+    assert w.asked() == "again" && w.asked() == ""
+    w.has("a\nFox\nb\nHen")
+    assert w.found.len() == 2
+    w.connect("b")
+    assert w.link == .Asking && w.name == "Hen" && w.asked() == "connect\nb"
+    assert w.did(0, "0xABCDEFabcdef0123456789012345678901234567") && w.link == .Here && w.who == "0xabcdefabcdef0123456789012345678901234567"
+    assert short(w.who) == "0xabcd…4567"
+    // The same one again is no change, and one that is not an address is nobody.
+    assert !w.did(0, w.who.clone())
+    assert w.did(0, "") && w.link == .Away && w.who == ""
+}
+
+test "saying no leaves things as they were, and says nothing; what goes wrong is said" {
+    let w = Wallet.new()
+    w.has("a\nFox")
+    w.connect("a")
+    assert !w.did(1, "User rejected") && w.link == .Away && w.secs == 0.0
+    w.connect("a")
+    assert !w.did(2, "It has a request open.") && w.secs > 0.0 && w.said == "It has a request open."
+    // One that is not there is not asked for.
+    let _ = w.asked()
+    w.connect("z")
+    assert w.asked() == ""
+}

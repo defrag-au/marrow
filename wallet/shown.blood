@@ -1,0 +1,58 @@
+namespace wallet
+
+// How a wallet is shown and chosen, so that it is the same on every page: a chip that says who is visiting, and what a
+// tray offers, once somebody has gone into it, to change that.
+
+/// The lamp of somebody who is here.
+pub const LIT: [f32; 4] = [0.80, 1.0, 0.0, 1.0]
+
+/// The step of a tray that `offers` is for, and what leads to it.
+pub const STEP: str = "wallets"
+pub const LEADS: str = "Connect a wallet"
+
+/// Who is visiting. `note` is said after the address of whoever is here, such as how many of something they have.
+pub fn Wallet.chip(w: Wallet, note: str) -> widgets.Chip {
+    match w.link {
+        .Away => widgets.Chip { label: LEADS, note: "", lamp: widgets.QUIET }
+        .Asking => widgets.Chip { label: "Waiting for ${w.name}", note: "", lamp: widgets.WARM }
+        .Here => widgets.Chip { label: short(w.who), note: note.clone(), lamp: LIT }
+    }
+}
+
+/// The wallets there are, each to be connected.
+pub fn Wallet.offers(w: Wallet) -> Vec<widgets.Offer> {
+    [widgets.Offer { id: "connect:${f.0}", label: f.1.clone(), note: "", kind: .Act } for f in w.found]
+}
+
+/// What to say over them. `asks` is what the page will ask one for, and `finger` whether this is a phone, whose wallets
+/// are apps with browsers of their own.
+pub fn Wallet.hint(w: Wallet, asks: str, finger: bool) -> str {
+    if !w.found.is_empty() { asks.clone() } else if finger { "Open this page in your wallet's own browser" } else { "No wallet was found in this browser" }
+}
+
+/// To let go of the one that is connected.
+pub fn Wallet.parting(w: Wallet) -> widgets.Offer { widgets.Offer { id: "leave", label: "Disconnect", note: w.name.clone(), kind: .Act } }
+
+/// Does what was taken from the tray, if it was one of these.
+pub fn Wallet.took(mut w: Wallet, id: str) -> bool {
+    if id == "leave" { w.leave(); return true }
+    if !id.starts_with("connect:") { return false }
+    w.connect(id[8..id.len()])
+    true
+}
+
+test "the chip says who is visiting, and the tray's offers change that" {
+    let w = Wallet.new()
+    assert w.chip("3 things").label == LEADS && w.offers().is_empty()
+    assert w.hint("Address only", true) != w.hint("Address only", false)
+    w.has("a\nFox\nb\nHen")
+    assert w.hint("Address only", true) == "Address only"
+    let all: Vec<widgets.Offer> = w.offers()
+    assert all.len() == 2 && all[1].label == "Hen"
+    assert w.took(all[1].id) && w.chip("3 things").label == "Waiting for Hen" && w.chip("3 things").note == ""
+    assert w.did(0, "0xabcdefabcdef0123456789012345678901234567")
+    assert w.chip("3 things").label == "0xabcd…4567" && w.chip("3 things").note == "3 things"
+    assert w.took(w.parting().id) && w.link == .Away && w.asked() == "forget"
+    // Anything else in the tray is the page's own.
+    assert !w.took("map") && w.asked() == ""
+}

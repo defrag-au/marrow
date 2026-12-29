@@ -16,8 +16,9 @@ Named for where blood is made.
 | `widgets` | Things to press and read, laid over a scene your project draws: lettering from a TrueType font, panes of smoked glass, a meter of how fast it is all going, and a tray for finding and doing things |
 | `arcade.core` | A vending machine for packs of cards, in `arcade/`: its sizes, parts and lamps, how a pack is pushed off its shelf and falls, what is pressed where, and what is wrong with one whose sizes do not work. Your project draws it |
 | `packs-core` | A booster pack of those cards, in `packs/`: which of a ranked collection's tokens are dealt into one, foil that tears where a finger pulls it, how the cards come out, and what it all sounds like. Your project draws it and plays the sound |
+| `wallet` | Whoever is visiting a web page, by the wallet in their browser: which wallets there are, the address one gives, words for it to sign, and the chip and tray offers that show it. Two small scripts beside it do the talking |
 
-`easel`, `solids`, `meshes`, `cards`, `prints`, `power`, `widgets`, `arcade.core` and `packs-core` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
+`easel`, `solids`, `meshes`, `cards`, `prints`, `power`, `widgets`, `arcade.core`, `packs-core` and `wallet` ask for nothing beyond Blood itself. `stories` draws its window with Blood's own
 `ui`, and `package.lock` here takes Blood 0.0.23.
 
 ```sh
@@ -86,6 +87,19 @@ shader needs of your scene, so that the glass can blur it, is said above it.
 - **Tray.** Whenever `stale`, look at `path` and `query` and hand it what there is to offer with
   `offered`. `take` and `touch` give back the id of what was taken. Where `field` says, put something
   that can be typed in, and tell the tray what is `typed`; a page has the browser's own text box, unseen.
+
+## Wallet
+
+`wallet.blood` keeps who is visiting and decides what to ask; `wallet.js` asks it and passes back the answer.
+
+- **Script.** Give `wallets` what to call with the wallets there are (`Wallet.has`) and with each answer
+  (`Wallet.did` for 0 to 2; 11 to 13 are about signing), and the name to remember the wallet under. Pages
+  that share a name and a site share the visitor. Hand what it gives back whatever `Wallet.asked` says.
+- **Show.** `Wallet.chip` is who is visiting. Take the tray to the step `wallet.STEP`, hand it `offers` and
+  `hint`, and give what is taken to `took` first.
+- **Sign.** `Wallet.sign` has the wallet sign some words, which is not a transaction and costs nothing.
+- **Sell.** Nothing in `wallet.js` can send a transaction. A page that sells something also takes a copy of
+  `spend.js` and passes `more: spend`.
 
 ## Patterns
 
